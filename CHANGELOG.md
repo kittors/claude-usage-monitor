@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-22
+
+### Added
+
+- Parallel requests in Output speed. The Detailed layout now shows how many requests were waiting for a reply at the same moment: the most in the last minute as a number, and a bar for each minute of the last hour under the speed chart, on the same time axis. It counts every model, session and subagent together, includes requests that failed and were retried, and leaves out the time tools are running. Point at a bar for that minute's parallel requests, replies and tokens, or at the number for what is running now and when the hour peaked. In the Simple layout these numbers are in the tooltip.
+
+### Changed
+
+- The Detailed layout of Output speed is tidier. The last hour's average and reply count moved to the tooltip of the speed, replies from other models stay on the chart as faint dots, and the right end of the line marks the current average.
+- After 5 minutes without a reply, the speed in the panel no longer turns into a dash. It stays at the average as of the last reply, dimmed, with how long ago that was, such as "12 min ago".
+
+### Fixed
+
+- Output speed follows the model you're using. After you switched models, the panel stayed on the old one until its last reply was more than an hour old, so it showed a dash and nothing in progress while the new model was busy replying. It now shows the model with the most output in the last 5 minutes and moves to another once that one has at least twice as much, so two models in similar use don't keep trading places. Clicking the model name still shows the others until the panel closes. The menu bar value follows the same model.
+- "Generating" counts requests from every model and session, not only the model on show. A session copied while it was waiting for a reply no longer looks busy in both copies, and replies that take longer than 10 minutes keep showing for up to 15.
+
 ## [1.7.4] - 2026-11-13
 
 ### Fixed

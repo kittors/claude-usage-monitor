@@ -55,6 +55,17 @@ public struct PendingRequest: Sendable, Equatable, Identifiable {
     }
 }
 
+/// 一次请求占着并发的那段时间
+public struct RequestSpan: Sendable, Equatable {
+    public var start: Double
+    public var end: Double
+
+    public init(start: Double, end: Double) {
+        self.start = start
+        self.end = end
+    }
+}
+
 /// 一个模型最近 1 小时的请求。速度只在同一个模型里比较：Haiku 大约是 Opus 的两三倍，混在一起平均没有意义
 public struct ModelSpeed: Sendable, Equatable, Identifiable {
     public var model: String
@@ -73,16 +84,24 @@ public struct ModelSpeed: Sendable, Equatable, Identifiable {
 public struct SpeedLog: Sendable, Equatable {
     public var requests: [TimedRequest]
     public var pending: [PendingRequest]
+    /// 没等到回复就结束的请求（出错重试、被中断），只算进并发
+    public var unanswered: [RequestSpan]
     /// 最近一条没有发出时刻的回复：Claude Code 版本太旧，算不出速度
     public var lastUntimed: Double?
 
-    public init(requests: [TimedRequest], pending: [PendingRequest], lastUntimed: Double? = nil) {
+    public init(requests: [TimedRequest], pending: [PendingRequest], unanswered: [RequestSpan] = [], lastUntimed: Double? = nil) {
         self.requests = requests
         self.pending = pending
+        self.unanswered = unanswered
         self.lastUntimed = lastUntimed
     }
 
     public static let empty = SpeedLog(requests: [], pending: [])
+
+    /// 现在正在生成的请求，所有模型合计，最早发出的在前。超时还没回复的不再算
+    public func generating(now: Double) -> [PendingRequest] {
+        pending.filter { $0.start <= now && now - $0.start < OutputSpeed.pendingLimit }
+    }
 
     /// 按模型分开，最近 1 小时输出多的在前。超时还没回复的请求不再算作生成中。
     /// 多带上 1 小时之前的 5 分钟：图表最左边那一刻的近 5 分钟均速要用到
@@ -94,7 +113,7 @@ public struct SpeedLog: Sendable, Equatable {
                 .requests.append(r)
         }
         // 请求行里看不出是不是快速模式，算在标准模式下
-        for p in pending where p.start <= now && now - p.start < OutputSpeed.pendingLimit {
+        for p in generating(now: now) {
             guard let model = p.model else { continue }
             groups[ModelSpeed.id(model, fast: false), default: ModelSpeed(model: model, isFast: false, requests: [], pending: [])]
                 .pending.append(p)
@@ -117,8 +136,8 @@ public enum OutputSpeed {
     public static let recent: TimeInterval = 300
     /// 图表和均速看最近 1 小时
     public static let span: TimeInterval = 3600
-    /// 发出这么久还没有回复，不再算作生成中。一周里最慢的一次回复不到 6 分钟
-    public static let pendingLimit: TimeInterval = 600
+    /// 发出这么久还没有回复，不再算作生成中。Claude Code 自己等 10 分钟才超时重试，一周里最慢的一次回复是 14 分钟多
+    public static let pendingLimit: TimeInterval = 900
 
     public struct Rate: Sendable, Equatable {
         public var output: Int
@@ -142,6 +161,40 @@ public enum OutputSpeed {
         }
         guard count > 0, duration > 0 else { return nil }
         return Rate(output: output, duration: duration, count: count)
+    }
+
+    /// 大数字：近 5 分钟的均速。这 5 分钟没有写完的回复时，停在最后一次回复写完的那一刻，和均速线的右端是同一个数
+    public struct Latest: Sendable, Equatable {
+        public var rate: Rate
+        /// 往前数 5 分钟的那一刻：现在，或者最后一次回复写完的时刻
+        public var at: Double
+    }
+
+    /// 最近 1 小时没有回复时为 nil
+    public static func latest(_ requests: [TimedRequest], now: Double) -> Latest? {
+        if let current = rate(requests, from: now - recent, to: now) { return Latest(rate: current, at: now) }
+        let done = firstIndex(requests, endingAfter: now)
+        guard done > 0 else { return nil }
+        let last = requests[done - 1].end
+        guard last > now - span, let final = rate(requests, from: last - recent, to: last) else { return nil }
+        return Latest(rate: final, at: last)
+    }
+
+    /// 面板和菜单栏自动跟着哪个模型：近 5 分钟输出最多的。
+    /// 正在显示的那个还在输出时，别的模型要多出一倍才换过去，差不多时不会来回跳；它停了而别的在跑，马上就换。
+    /// 近 5 分钟都没有回复时不动；还没选过时取最后写完回复的那个
+    public static func followed(_ models: [ModelSpeed], current: String?, now: Double) -> String? {
+        var best: (id: String, output: Int)?
+        var shown: Int?
+        for model in models {
+            let output = rate(model.requests, from: now - recent, to: now)?.output ?? 0
+            if model.id == current { shown = output }
+            if output > (best?.output ?? 0) { best = (model.id, output) }
+        }
+        if let best, best.output >= (shown ?? 0) * 2 { return best.id }
+        if shown != nil { return current }
+        let latest = models.max { a, b in (a.requests.last?.end ?? 0) < (b.requests.last?.end ?? 0) }
+        return latest?.id
     }
 
     /// 均速线上的一个点：这一刻往前 5 分钟的均速
@@ -205,6 +258,90 @@ public enum OutputSpeed {
     }
 }
 
+/// 一分钟里的并发，按整分划分
+public struct MinuteLoad: Sendable, Equatable {
+    /// 这一分钟的开头
+    public var start: Double
+    /// 同时在等回复的请求，最多的时候有几个
+    public var peak: Int
+    /// 这一分钟写完的回复，和它们一共输出了多少 tokens
+    public var replies: Int
+    public var output: Int
+}
+
+/// 并发：同一时刻有几个请求在等回复，所有模型、会话和子代理合计。工具在运行、没有请求时不算
+public struct Concurrency: Sendable, Equatable {
+    /// 近 1 分钟里最多同时几个
+    public var recent: Int
+    /// 最近 1 小时，一分钟一格共 60 格，最后一格是还没过完的这一分钟
+    public var minutes: [MinuteLoad]
+
+    /// 最近 1 小时最高的那一格；几格一样高时取最近的
+    public var peak: MinuteLoad? {
+        var highest: MinuteLoad?
+        for minute in minutes where minute.peak >= (highest?.peak ?? 1) { highest = minute }
+        return highest
+    }
+}
+
+public extension SpeedLog {
+    /// 最近 1 小时每分钟的并发
+    func concurrency(now: Double) -> Concurrency {
+        let minute: Double = 60
+        let count = Int(OutputSpeed.span / minute)
+        let first = (now / minute).rounded(.down) * minute - Double(count - 1) * minute
+
+        // 每个请求一进一出，还在等的只进不出
+        var edges: [(t: Double, step: Int)] = []
+        func add(_ start: Double, _ end: Double) {
+            guard start <= now, end > first, end > start else { return }
+            edges.append((max(start, first), 1))
+            if end <= now { edges.append((end, -1)) }
+        }
+        let recent = requests[OutputSpeed.firstIndex(requests, endingAfter: first)...]
+        for r in recent { add(r.start, r.end) }
+        for s in unanswered { add(s.start, s.end) }
+        for p in pending { add(p.start, p.start + OutputSpeed.pendingLimit) }
+        // 同一时刻先出后进：写完一次回复紧接着发下一个请求，不算同时两个
+        edges.sort { a, b in a.t != b.t ? a.t < b.t : a.step < b.step }
+
+        // 换成一级一级的台阶：从 t 起同时有几个
+        var levels: [(t: Double, count: Int)] = []
+        levels.reserveCapacity(edges.count)
+        var active = 0
+        for edge in edges {
+            active += edge.step
+            levels.append((edge.t, active))
+        }
+        /// 从 from 起、到 to 之前，最多同时几个。正好在 from 结束的不算
+        func highest(from: Double, to: Double) -> Int {
+            var lo = 0, hi = levels.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if levels[mid].t <= from { lo = mid + 1 } else { hi = mid }
+            }
+            var peak = lo > 0 ? levels[lo - 1].count : 0
+            while lo < levels.count, levels[lo].t < to {
+                peak = max(peak, levels[lo].count)
+                lo += 1
+            }
+            return peak
+        }
+
+        var minutes: [MinuteLoad] = []
+        for i in 0..<count {
+            let start = first + Double(i) * minute
+            minutes.append(MinuteLoad(start: start, peak: highest(from: start, to: start + minute), replies: 0, output: 0))
+        }
+        for r in recent where r.end <= now {
+            let i = Int((r.end - first) / minute)
+            minutes[i].replies += 1
+            minutes[i].output += r.output
+        }
+        return Concurrency(recent: highest(from: now - minute, to: .infinity), minutes: minutes)
+    }
+}
+
 public extension UsageIndex {
     /// 交给界面画输出速度：最近完成的请求和正在等回复的请求
     func speedLog() -> SpeedLog {
@@ -219,11 +356,14 @@ public extension UsageIndex {
         }
         // 顺序固定下来：内容没变时两次结果相等，界面不用重画
         requests.sort { a, b in a.end != b.end ? a.end < b.end : a.id < b.id }
+        // 复制、分叉出来的会话里有同一个请求，只算一次
         var waiting: [PendingRequest] = []
-        for s in pending.values {
+        var seen: Set<String> = []
+        for s in pending.values where seen.insert(s.id).inserted {
             waiting.append(PendingRequest(id: s.id, model: s.model.map { PricingCatalog.info(for: $0).displayName }, start: s.time))
         }
         waiting.sort { a, b in a.start != b.start ? a.start < b.start : a.id < b.id }
-        return SpeedLog(requests: requests, pending: waiting, lastUntimed: lastUntimed)
+        let failed = unanswered.values.sorted { a, b in a.start != b.start ? a.start < b.start : a.end < b.end }
+        return SpeedLog(requests: requests, pending: waiting, unanswered: failed, lastUntimed: lastUntimed)
     }
 }

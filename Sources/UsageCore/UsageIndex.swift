@@ -87,6 +87,10 @@ public final class UsageIndex: @unchecked Sendable {
     private var starts: [String: RequestStart] = [:]
     /// 每个会话文件里正在等回复的请求。同一个文件里的请求一个接一个，不会并行
     public private(set) var pending: [String: RequestStart] = [:]
+    /// 已经有回复的请求。会话被复制、分叉后，同一个请求会出现在两个文件里，回复只写进其中一个，另一个不能一直等着
+    private var answered: Set<String> = []
+    /// 没等到回复就结束的请求：出错重试、超时、被中断。它们等着的时候也占着并发，不影响速度
+    public private(set) var unanswered: [String: RequestSpan] = [:]
     /// 最近一条没有发出时刻的回复（Claude Code 2.1.304 以前没有 `api-request` 行），用来说明为什么算不出速度
     public private(set) var lastUntimed: Double?
     /// 计时不进磁盘缓存：启动后第一次扫描时，最近改过的文件要从头再读一遍
@@ -187,7 +191,7 @@ public final class UsageIndex: @unchecked Sendable {
                     case .updated: stats.recordsUpdated += 1
                     case .unchanged: break
                     }
-                    if recordTiming(usage, file: path) { stats.timingsChanged = true }
+                    if recordTiming(usage) { stats.timingsChanged = true }
                 case .title(let sid, let title):
                     let idx = internSession(sid)
                     if sessions[Int(idx)].title != title {
@@ -195,11 +199,16 @@ public final class UsageIndex: @unchecked Sendable {
                         stats.titlesChanged = true
                     }
                 case .requestStarted(let start):
+                    // 上一个还等着就发了新的：上一个出错了，这是重试
+                    if let previous = pending[path], previous.id != start.id { recordUnanswered(previous, until: start.time) }
                     starts[start.id] = start
-                    pending[path] = start
+                    pending[path] = answered.contains(start.id) ? nil : start
                     stats.timingsChanged = true
-                case .requestEnded:
-                    if pending.removeValue(forKey: path) != nil { stats.timingsChanged = true }
+                case .requestEnded(let time):
+                    if let previous = pending.removeValue(forKey: path) {
+                        recordUnanswered(previous, until: time)
+                        stats.timingsChanged = true
+                    }
                 }
             }
             cursors[path] = FileCursor(
@@ -211,21 +220,26 @@ public final class UsageIndex: @unchecked Sendable {
         timings = timings.filter { $0.value.end >= cutoff }
         starts = starts.filter { $0.value.time >= cutoff }
         pending = pending.filter { $0.value.time >= cutoff }
+        answered = answered.filter { starts[$0] != nil }
+        unanswered = unanswered.filter { $0.value.end >= cutoff }
 
         stats.duration = Date().timeIntervalSince(began)
         return stats
     }
 
     /// 回复写进来时，按 `requestRef` 找到请求发出的时刻，记下这次请求的计时。返回计时有没有变化
-    private func recordTiming(_ u: ParsedUsage, file: String) -> Bool {
+    private func recordTiming(_ u: ParsedUsage) -> Bool {
         guard let ref = u.requestRef else {
             lastUntimed = max(lastUntimed ?? 0, u.time)
             return false
         }
         var changed = false
-        if pending[file]?.id == ref {
-            pending.removeValue(forKey: file)
-            changed = true
+        if answered.insert(ref).inserted {
+            for (path, request) in pending where request.id == ref {
+                pending.removeValue(forKey: path)
+                changed = true
+            }
+            if unanswered.removeValue(forKey: ref) != nil { changed = true }
         }
         guard let start = starts[ref], u.time >= start.time else { return changed }
         if var timing = timings[u.key] {
@@ -243,6 +257,12 @@ public final class UsageIndex: @unchecked Sendable {
             )
         }
         return true
+    }
+
+    /// 请求没等到回复就结束了。结束时刻不可信时（会话关掉很久以后才接着用）最多算到不再当作生成中的那一刻
+    private func recordUnanswered(_ request: RequestStart, until end: Double?) {
+        guard let end, end > request.time, !answered.contains(request.id) else { return }
+        unanswered[request.id] = RequestSpan(start: request.time, end: min(end, request.time + OutputSpeed.pendingLimit))
     }
 
     enum MergeResult { case added, updated, unchanged }

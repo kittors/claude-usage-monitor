@@ -411,21 +411,22 @@ final class UsageStore {
 
     /// 最近完成的请求和正在等回复的请求
     private(set) var speedLog = SpeedLog.empty
-    /// 面板上点选的模型。没选时跟着自动选中的那个
+    /// 面板上点选的模型，面板收起就放开：下次打开看到的总是正在输出的那个
     var speedChoice: String?
-    /// 自动选中的模型：只要它最近 1 小时还有请求就一直是它，不会因为另一个模型多输出了一点就跳过去
-    @ObservationIgnored private var speedDefault: String?
+    /// 自动跟着的模型，怎么选见 `OutputSpeed.followed`
+    @ObservationIgnored private var speedFollowed: String?
 
     private func applySpeed(_ log: SpeedLog) {
+        let now = Date().timeIntervalSince1970
+        // 内容没变也重选一次：停用的模型的回复会滑出近 5 分钟
+        speedFollowed = OutputSpeed.followed(log.models(now: now), current: speedFollowed, now: now)
         guard log != speedLog else { return }
-        let models = log.models(now: Date().timeIntervalSince1970)
-        if !models.contains(where: { $0.id == speedDefault }) { speedDefault = models.first?.id }
         withAnimation(.smooth(duration: 0.5)) { speedLog = log }
     }
 
-    /// 面板和菜单栏看同一个模型：点选的，否则自动选中的，否则输出最多的
+    /// 面板和菜单栏看同一个模型：点选的，否则自动跟着的，否则输出最多的
     func speedModel(in models: [ModelSpeed]) -> ModelSpeed? {
-        for id in [speedChoice, speedDefault] {
+        for id in [speedChoice, speedFollowed] {
             if let id, let model = models.first(where: { $0.id == id }) { return model }
         }
         return models.first

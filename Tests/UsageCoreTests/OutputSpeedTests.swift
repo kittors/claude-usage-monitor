@@ -15,7 +15,11 @@ private func block(_ msg: String, ref: String?, at time: String, output: Int, mo
     return #"{"parentUuid":"p","isSidechain":\#(sidechain),"message":{"model":"\#(model)","id":"\#(msg)","type":"message","role":"assistant","content":[{"type":"\#(kind)"}],"stop_reason":"tool_use","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":1000,"output_tokens":\#(output),"speed":"standard"}},"requestId":"req_\#(msg)",\#(refField)"type":"assistant","uuid":"u","timestamp":"\#(time)","sessionId":"s1"}"#
 }
 
-private let interrupted = #"{"parentUuid":"p","isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"uuid":"u2","timestamp":"2026-10-24T15:00:30.000Z","sessionId":"s1"}"#
+private func interruption(at time: String) -> String {
+    #"{"parentUuid":"p","isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"uuid":"u2","timestamp":"\#(time)","sessionId":"s1"}"#
+}
+
+private let interrupted = interruption(at: "2026-10-24T15:00:30.000Z")
 
 private let synthetic = #"{"parentUuid":"p","isSidechain":false,"type":"assistant","uuid":"u3","timestamp":"2026-10-24T15:00:30.000Z","message":{"id":"x","model":"<synthetic>","role":"assistant","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"API Error"}]},"isApiErrorMessage":true,"sessionId":"s1"}"#
 
@@ -48,7 +52,11 @@ private func at(_ seconds: Double) -> String {
     guard case .usage(let usage) = events[1] else { Issue.record("expected usage"); return }
     #expect(usage.requestRef == "r1")
     #expect(usage.tokens.output == 900)
-    guard case .requestEnded = events[2], case .requestEnded = events[3] else { Issue.record("expected ends"); return }
+    guard case .requestEnded(let stopped) = events[2], case .requestEnded(let failed) = events[3] else { Issue.record("expected ends"); return }
+    // 两行都带着时刻：并发要算到这里为止
+    let expected = TokenParser.parseTimestamp("2026-10-24T15:00:30.000Z")
+    #expect(stopped == expected)
+    #expect(failed == expected)
 }
 
 @Test func quotedInterruptionInsideToolOutputIsNotAnEnd() {
@@ -130,6 +138,46 @@ private func append(_ lines: [String], to url: URL) throws {
     index.scan(roots: [dir])
     #expect(index.pending.values.map(\.id) == ["r4"])
     #expect(index.timings.isEmpty)
+}
+
+@Test func requestsWithoutRepliesStillTakeUpParallelism() throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let index = UsageIndex(sourceSignature: "test")
+    // r1 出错后重试成 r2，r2 被用户中断：各自等着的那段时间都记下来
+    try append([
+        request("r1", at: at(0)), request("r2", at: at(20)), interruption(at: at(50)),
+    ], to: dir.appendingPathComponent("s1.jsonl"))
+    index.scan(roots: [dir])
+    #expect(index.pending.isEmpty)
+    #expect(index.unanswered["r1"] == RequestSpan(start: t0, end: t0 + 20))
+    #expect(index.unanswered["r2"] == RequestSpan(start: t0 + 20, end: t0 + 50))
+    #expect(index.speedLog().unanswered.count == 2)
+}
+
+@Test func copiedSessionsCountARequestOnce() throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let original = dir.appendingPathComponent("s1.jsonl")
+    let copy = dir.appendingPathComponent("s2.jsonl")
+    let index = UsageIndex(sourceSignature: "test")
+
+    // 会话在等回复时被复制，两个文件里是同一个请求
+    try append([request("r1", at: at(0))], to: original)
+    try append([request("r1", at: at(0))], to: copy)
+    index.scan(roots: [dir])
+    #expect(index.speedLog().pending.map(\.id) == ["r1"])
+
+    // 回复只写进原来那个，复制的那份不能一直显示生成中
+    try append([block("m1", ref: "r1", at: at(10), output: 800)], to: original)
+    index.scan(roots: [dir])
+    #expect(index.pending.isEmpty)
+
+    // 复制的会话接着跑：r1 是有回复的，不算没等到
+    try append([request("r2", at: at(20))], to: copy)
+    index.scan(roots: [dir])
+    #expect(index.speedLog().pending.map(\.id) == ["r2"])
+    #expect(index.unanswered.isEmpty)
 }
 
 @Test func repliesWithoutRequestLinesAreUntimed() throws {
@@ -276,4 +324,115 @@ private func series(_ count: Int, gap: Double, duration: (Int) -> Double, output
     #expect(models.map(\.model) == ["Haiku 5.5", "Opus 5.5"])
     #expect(models[1].requests.map(\.id) == [3])
     #expect(models[1].pending.map(\.id) == ["live"])
+}
+
+// MARK: - 跟着哪个模型
+
+@Test func followsTheModelInUseAfterASwitch() throws {
+    // 2026-12-22 的情形：Opus 5.5 用到 42 分钟前，换成 5.6 后一直在跑。以前要等 5.5 的回复全部过了 1 小时才换过去
+    let now = 100_000.0
+    var requests: [TimedRequest] = []
+    for i in 0..<36 {
+        requests.append(sample(UInt64(i), end: now - 3500 + Double(i) * 28, duration: 14, output: 1400))
+    }
+    for i in 0..<80 {
+        requests.append(sample(UInt64(100 + i), end: now - 2400 + Double(i) * 30, duration: 20, output: 2200, model: "Opus 5.6"))
+    }
+    let models = SpeedLog(requests: requests, pending: []).models(now: now)
+    #expect(OutputSpeed.followed(models, current: "Opus 5.5", now: now) == "Opus 5.6")
+    #expect(OutputSpeed.followed(models, current: nil, now: now) == "Opus 5.6")
+}
+
+@Test func keepsTheShownModelUntilAnotherClearlyLeads() {
+    let now = 10_000.0
+    func followed(opus: Int, haiku: Int, current: String?) -> String? {
+        var requests: [TimedRequest] = []
+        if opus > 0 { requests.append(sample(1, end: now - 60, duration: 10, output: opus)) }
+        if haiku > 0 { requests.append(sample(2, end: now - 30, duration: 10, output: haiku, model: "Haiku 5.5")) }
+        // 两个模型半小时前都用过，近 5 分钟安静了也还在列表里
+        requests.insert(sample(3, end: now - 1900, duration: 10, output: 500), at: 0)
+        requests.insert(sample(4, end: now - 1800, duration: 10, output: 500, model: "Haiku 5.5"), at: 1)
+        return OutputSpeed.followed(SpeedLog(requests: requests, pending: []).models(now: now), current: current, now: now)
+    }
+    // 多一点不换，多出一倍才换
+    #expect(followed(opus: 1000, haiku: 1900, current: "Opus 5.5") == "Opus 5.5")
+    #expect(followed(opus: 1000, haiku: 2000, current: "Opus 5.5") == "Haiku 5.5")
+    // 正在显示的停了，别的只写了一点也换
+    #expect(followed(opus: 0, haiku: 40, current: "Opus 5.5") == "Haiku 5.5")
+    // 都安静时不动；还没选过就取最后写完回复的
+    #expect(followed(opus: 0, haiku: 0, current: "Opus 5.5") == "Opus 5.5")
+    #expect(followed(opus: 0, haiku: 0, current: nil) == "Haiku 5.5")
+    // 记着的模型已经不在最近 1 小时里
+    #expect(followed(opus: 300, haiku: 0, current: "Sonnet 5.5") == "Opus 5.5")
+    #expect(OutputSpeed.followed([], current: "Opus 5.5", now: now) == nil)
+}
+
+@Test func headlineStopsAtTheLastReplyAfterAQuietSpell() throws {
+    let requests = [sample(1, end: 1000, duration: 10, output: 900), sample(2, end: 1100, duration: 20, output: 1200)]
+    // 近 5 分钟有回复：现在的均速
+    let live = try #require(OutputSpeed.latest(requests, now: 1200))
+    #expect(live.at == 1200)
+    #expect(live.rate.tokensPerSecond == 70)
+    // 安静了 10 分钟：停在最后一次回复，和均速线的右端是同一个数
+    let quiet = try #require(OutputSpeed.latest(requests, now: 1700))
+    #expect(quiet.at == 1100)
+    let trend = OutputSpeed.trend(requests, from: 0, to: 1700)
+    #expect(trend.last?.t == quiet.at)
+    #expect(trend.last?.rate == quiet.rate.tokensPerSecond)
+    // 超过 1 小时没有回复
+    #expect(OutputSpeed.latest(requests, now: 1100 + OutputSpeed.span) == nil)
+    #expect(OutputSpeed.latest([], now: 0) == nil)
+}
+
+// MARK: - 并发
+
+@Test func parallelRequestsAreCountedByMinute() throws {
+    let top = 1_200_000.0 // 整分
+    let now = top + 30
+    let log = SpeedLog(
+        requests: [
+            sample(1, end: top - 110, duration: 30, output: 900), // 跨过两分钟
+            sample(2, end: top - 20, duration: 20, output: 1000),
+            sample(3, end: top - 10, duration: 20, output: 2000, model: "Haiku 5.5"), // 和上一个重叠 10 秒
+            sample(4, end: top - 5, duration: 5, output: 300), // 上一个写完的那一刻才发出，不算同时
+        ],
+        pending: [
+            PendingRequest(id: "a", model: "Opus 5.6", start: top + 5),
+            PendingRequest(id: "b", model: nil, start: top + 10),
+        ],
+        unanswered: [RequestSpan(start: top + 1, end: top + 20)]
+    )
+    let load = log.concurrency(now: now)
+    #expect(load.minutes.count == 60)
+    #expect(load.minutes.first?.start == top - 59 * 60)
+    let last = Array(load.minutes.suffix(4))
+    #expect(last.map(\.start) == [top - 180, top - 120, top - 60, top])
+    // 这一分钟：两个在等，加上中途出错的那个，最多同时 3 个
+    #expect(last.map(\.peak) == [1, 1, 2, 3])
+    #expect(last.map(\.replies) == [0, 1, 3, 0])
+    #expect(last.map(\.output) == [0, 900, 3300, 0])
+    #expect(load.recent == 3)
+    #expect(load.peak?.start == top)
+    #expect(log.generating(now: now).map(\.id) == ["a", "b"])
+}
+
+@Test func parallelismKeepsRunningRequestsAndDropsStaleOnes() throws {
+    let now = 1_200_000.0 // 正好整分：新的一格刚开始，还在等的也要算进去
+    let limit = OutputSpeed.pendingLimit
+    let log = SpeedLog(requests: [], pending: [
+        PendingRequest(id: "stale", model: "Opus 5.6", start: now - limit - 120),
+        PendingRequest(id: "live", model: "Opus 5.6", start: now - 90),
+    ])
+    let load = log.concurrency(now: now)
+    #expect(load.minutes.last?.start == now)
+    #expect(load.minutes.last?.peak == 1)
+    #expect(load.recent == 1)
+    // 超时的那个只算到不再当作生成中为止，之前那一段还留在图上
+    #expect(log.generating(now: now).map(\.id) == ["live"])
+    #expect(load.minutes[58].peak == 1)
+    #expect(load.minutes[50].peak == 1)
+    #expect(load.minutes.filter { $0.peak > 0 }.count == 18)
+    let quiet = SpeedLog.empty.concurrency(now: now)
+    #expect(quiet.recent == 0)
+    #expect(quiet.peak == nil)
 }

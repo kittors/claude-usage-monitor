@@ -491,7 +491,7 @@ private struct PanelPage: View {
         case (.limits, .detailed): L10n.t("每项一条进度条和安全线，下面写重置时间", "A bar with its safe line for each limit, and when it resets.")
         case (.limits, .compact): L10n.t("每项一行：名字、进度条和百分比。重置时间在悬停说明里", "One line per limit: name, bar, and percentage. Reset times are in the tooltip.")
         case (.limits, .hidden): L10n.t("面板里不显示，菜单栏和预警通知照常", "Not in the panel. The menu bar and alerts still use it.")
-        case (.speed, .detailed): L10n.t("近 5 分钟的速度，下面画出最近 1 小时的每一次回复", "The last 5 minutes, with every reply in the last hour plotted below.")
+        case (.speed, .detailed): L10n.t("速度和并发，下面画出最近 1 小时的每次回复和每分钟并发", "Speed and parallel requests, with the last hour plotted below.")
         case (.speed, .compact): L10n.t("近 5 分钟的速度和最近 1 小时的折线", "The last 5 minutes and a line of the last hour.")
         case (.speed, .hidden): L10n.t("面板里不显示，菜单栏上仍然可以选速度", "Not in the panel. Speed can still be a menu bar value.")
         case (.spend, .detailed): L10n.t("金额、预计、Token 构成、缓存命中率和各模型花费", "Amount, estimate, tokens, cache hit rate, and cost by model.")

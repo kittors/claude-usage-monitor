@@ -82,6 +82,8 @@ struct MiniBars: View {
     var highlightIndex: Int?
     /// 从这一根起属于当前选中的周期，比周期外的亮一些
     var periodStart: Int?
+    /// 至少到这么大才画满：都很小时，不把最高的那根撑到顶
+    var full: Double = 0
     @Binding var hovered: Int?
 
     @State private var shown: Double = 0
@@ -91,7 +93,7 @@ struct MiniBars: View {
             let n = max(1, values.count)
             let spacing: CGFloat = 2
             let width = max(1, (geo.size.width - spacing * CGFloat(n - 1)) / CGFloat(n))
-            let maxValue = max(values.max() ?? 0, 0.0001)
+            let maxValue = max(values.max() ?? 0, full, 0.0001)
             HStack(alignment: .bottom, spacing: spacing) {
                 ForEach(values.indices, id: \.self) { i in
                     RoundedRectangle(cornerRadius: min(1.5, width / 2), style: .continuous)

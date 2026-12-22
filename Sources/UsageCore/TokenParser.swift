@@ -38,8 +38,8 @@ public enum ParsedEvent: Sendable {
     case title(sessionId: String, title: String)
     /// 发出了一次请求，回复写完之前会话记录里只有这一行
     case requestStarted(RequestStart)
-    /// 等着的请求不会有回复了：出错后放弃（合成的回复）、被用户中断
-    case requestEnded
+    /// 等着的请求不会有回复了：出错后放弃（合成的回复）、被用户中断。带着这一行的时刻
+    case requestEnded(at: Double?)
 }
 
 public struct FileParseResult: Sendable {
@@ -122,7 +122,7 @@ public enum TokenParser {
 
         // 中断是一行很短的用户消息；工具结果里引用到这句话时在字符串里，引号是转义过的
         if line.count < 4096, contains(line, needleInterrupted), contains(line, needleUser) {
-            return .requestEnded
+            return .requestEnded(at: decode(StampRow.self, line, decoder)?.timestamp.flatMap(parseTimestamp))
         }
 
         guard contains(line, needleUsage), contains(line, needleAssistant),
@@ -132,7 +132,7 @@ public enum TokenParser {
               let model = message.model
         else { return nil }
         // 出错放弃、没有发出请求时，Claude Code 自己合成一条回复，不计用量
-        if model == "<synthetic>" { return .requestEnded }
+        if model == "<synthetic>" { return .requestEnded(at: row.timestamp.flatMap(parseTimestamp)) }
         guard let usage = message.usage,
               let stamp = row.timestamp, let time = parseTimestamp(stamp)
         else { return nil }
@@ -263,6 +263,10 @@ private struct TitleRow: Decodable {
     let type: String?
     let customTitle: String?
     let sessionId: String?
+}
+
+private struct StampRow: Decodable {
+    let timestamp: String?
 }
 
 private struct RequestRow: Decodable {

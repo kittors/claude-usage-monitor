@@ -3,20 +3,11 @@ import Observation
 
 /// 菜单栏里 Clawd 的动作编排。动作全部取自 Claude Code（`MascotAnimation`，每帧 60 毫秒），这里只决定什么时候做哪一个：
 /// 平时隔几秒眨眨眼、张望一下，或者随机做一个原地动作；Claude Code 正在用时动得勤一些，有新数据时跳一下，点一下图标也会动。
-/// 拿着盾牌时，休息姿态是单手举起（官方拿东西的姿态）。出口不安全时只做张望、躲藏这类动作，正在确认出口时一直左右张望。
+/// 出口不安全时手里多一面盾牌：休息姿态是单手举起（官方拿东西的姿态），只做张望、躲藏这类动作。
 /// 系统开启「减弱动态效果」、屏幕休眠、切到其他用户或菜单栏看不见时停下，只保留休息姿态。
 @MainActor
 @Observable
 final class MascotAnimator {
-    enum Mood: Equatable {
-        /// 出口安全，或者没有显示盾牌
-        case calm
-        /// 出口不安全
-        case wary
-        /// 正在重新确认出口
-        case checking
-    }
-
     static let shared = MascotAnimator()
 
     /// 当前这一帧。菜单栏和设置里的预览都画它。
@@ -26,7 +17,8 @@ final class MascotAnimator {
 
     @ObservationIgnored private var enabled = false
     @ObservationIgnored private var holdsShield = false
-    @ObservationIgnored private var mood = Mood.calm
+    /// 出口不安全
+    @ObservationIgnored private var wary = false
     @ObservationIgnored private var visible = true
     @ObservationIgnored private var awake = true
     @ObservationIgnored private var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -80,22 +72,15 @@ final class MascotAnimator {
     // MARK: 外部输入
 
     /// 菜单栏每次重画都会调用；只有设置、盾牌或出口状态变了才会改动作安排
-    func configure(enabled: Bool, holdsShield: Bool, mood: Mood) {
-        guard enabled != self.enabled || holdsShield != self.holdsShield || mood != self.mood else { return }
-        let moodChanged = mood != self.mood
+    func configure(enabled: Bool, holdsShield: Bool, wary: Bool) {
+        guard enabled != self.enabled || holdsShield != self.holdsShield || wary != self.wary else { return }
+        let moodChanged = wary != self.wary
         self.enabled = enabled
         self.holdsShield = holdsShield
-        self.mood = mood
+        self.wary = wary
         // 正在做的动作做完再说，下一个按新的状态挑
         guard isRunning, started, !isPlaying else { return update() }
-        if !moodChanged {
-            show(restFrame)
-        } else if mood == .checking {
-            // 开始确认出口：立刻张望
-            glance()
-        } else {
-            rest()
-        }
+        if moodChanged { rest() } else { show(restFrame) }
     }
 
     /// 菜单栏是否看得见（全屏应用隐藏菜单栏时看不见）
@@ -109,7 +94,7 @@ final class MascotAnimator {
     func dataArrived() {
         let now = Date()
         lastData = now
-        guard isRunning, started, !isPlaying, mood == .calm, now.timeIntervalSince(lastCheer) > 8 else { return }
+        guard isRunning, started, !isPlaying, !wary, now.timeIntervalSince(lastCheer) > 8 else { return }
         lastCheer = now
         play(pick(from: Self.hops))
     }
@@ -117,11 +102,7 @@ final class MascotAnimator {
     /// 点了一下菜单栏图标：官方点 Clawd 时随机做一个原地动作。正在做动作时不理会。
     func poke() {
         guard isRunning, started, !isPlaying else { return }
-        switch mood {
-        case .calm: play(pick(from: MascotAnimation.inPlace))
-        case .wary: play(pick(from: Self.cautious))
-        case .checking: break
-        }
+        play(pick(from: wary ? Self.cautious : MascotAnimation.inPlace))
     }
 
     // MARK: 编排
@@ -134,7 +115,7 @@ final class MascotAnimator {
         // 第一次像官方入场那样随机来一段，之后从休息开始
         if !hasEntered {
             hasEntered = true
-            if mood == .calm { return play(pick(from: MascotAnimation.entrances)) }
+            if !wary { return play(pick(from: MascotAnimation.entrances)) }
         }
         rest()
     }
@@ -172,22 +153,15 @@ final class MascotAnimator {
         queue = []
         show(restFrame)
         let busy = Date().timeIntervalSince(lastData) < Self.busyWindow
-        let pause: ClosedRange<TimeInterval> = switch mood {
-        case .checking: 0.2...0.5
-        case .wary: 1.6...3.2
-        case .calm: busy ? 1.2...2.8 : 2.4...5.2
-        }
+        let pause: ClosedRange<TimeInterval> = wary ? 1.6...3.2 : (busy ? 1.2...2.8 : 2.4...5.2)
         wait(.random(in: pause)) { $0.nextMove() }
     }
 
     private func nextMove() {
         let roll = Double.random(in: 0..<1)
-        switch mood {
-        case .checking:
-            glance()
-        case .wary:
+        if wary {
             if roll < 0.25 { blink() } else if roll < 0.7 { glance() } else { play(pick(from: Self.cautious)) }
-        case .calm:
+        } else {
             if roll < 0.3 { blink() } else if roll < 0.45 { glance() } else { play(pick(from: MascotAnimation.inPlace)) }
         }
     }

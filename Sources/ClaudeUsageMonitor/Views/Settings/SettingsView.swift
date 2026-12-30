@@ -341,8 +341,8 @@ private struct MenuBarPage: View {
             }
             Hairline()
             SettingsRow(title: L10n.t("出口安全", "Exit safety"), detail: showsMascot
-                ? L10n.t("Clawd 举着出口盾牌。官方请求只走 IPv4。IPv6 直连中国大陆、香港或澳门时，菜单栏会警告。", "Clawd holds the exit shield. Official requests use IPv4 only. A direct IPv6 connection from mainland China, Hong Kong, or Macau warns in the menu bar.")
-                : L10n.t("在数值右侧显示盾牌。官方请求只走 IPv4。IPv6 直连中国大陆、香港或澳门时，菜单栏会警告。", "A shield beside the value. Official requests use IPv4 only. A direct IPv6 connection from mainland China, Hong Kong, or Macau warns in the menu bar.")) {
+                ? L10n.t("出口不安全时 Clawd 举起红色盾牌，安全时不显示。IPv6 直连中国大陆、香港或澳门时总会警告。", "Clawd raises a red shield when the exit is not safe; nothing shows when it is. A direct IPv6 connection from mainland China, Hong Kong, or Macau always warns.")
+                : L10n.t("出口不安全时在数值右侧显示红色盾牌，安全时不显示。IPv6 直连中国大陆、香港或澳门时总会警告。", "A red shield beside the value when the exit is not safe; nothing shows when it is. A direct IPv6 connection from mainland China, Hong Kong, or Macau always warns.")) {
                 SwitchToggle(isOn: $prefs.showExitSafety)
             }
 
@@ -351,7 +351,7 @@ private struct MenuBarPage: View {
                 SwitchToggle(isOn: $prefs.notificationsEnabled)
             }
             Hairline()
-            SettingsRow(title: L10n.t("预警线", "Warning line"), detail: L10n.t("到达这条线时提醒。进度条颜色随占用量变化。", "Notifies at this line. Bar color follows how full the limit is.")) {
+            SettingsRow(title: L10n.t("预警线", "Warning line"), detail: L10n.t("到达这条线时提醒。和图上的安全线是两回事：安全线随时间上升，颜色按它来定。", "Notifies at this line. It is separate from the safe line in the chart, which rises with time and sets the color.")) {
                 HStack(spacing: 10) {
                     ThinSlider(value: $prefs.warningThreshold, range: 0.5...0.95, step: 0.01)
                     Text(Fmt.percent(prefs.warningThreshold))
@@ -429,8 +429,8 @@ private struct PanelPage: View {
             Hairline()
             sectionRow(.spend, title: L10n.t("本期消耗", "Spend"), selection: $prefs.spendDisplay)
             Text(L10n.t(
-                "在面板里点区块的标题可以收起或展开，收起后标题右侧显示摘要。简洁和收起时，指针停一下就能看到细节。",
-                "In the panel, click a section's title to collapse or expand it; a collapsed section shows a summary beside its title. Point at simple or collapsed sections for details."
+                "在面板里点区块的标题可以收起或展开，收起后标题右侧显示摘要。指针停在数字或图上，就能看到细节。",
+                "In the panel, click a section's title to collapse or expand it; a collapsed section shows a summary beside its title. Point at a number or a chart for details."
             ))
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.tertiary)
@@ -488,13 +488,13 @@ private struct PanelPage: View {
     /// 每个选项下这一块是什么样子
     private static func detail(_ section: PanelSection, _ detail: PanelDetail) -> String {
         switch (section, detail) {
-        case (.limits, .detailed): L10n.t("每项一条进度条和安全线，下面写重置时间", "A bar with its safe line for each limit, and when it resets.")
-        case (.limits, .compact): L10n.t("每项一行：名字、进度条和百分比。重置时间在悬停说明里", "One line per limit: name, bar, and percentage. Reset times are in the tooltip.")
+        case (.limits, .detailed): L10n.t("走势、安全线和预测，每项下面写重置时间。点一项画成大图", "Trends with the safe line and a forecast, and when each limit resets. Click one to enlarge it.")
+        case (.limits, .compact): L10n.t("走势、安全线和预测，重置时间在悬停说明里。点一项画成大图", "Trends with the safe line and a forecast. Reset times are in the tooltip. Click one to enlarge it.")
         case (.limits, .hidden): L10n.t("面板里不显示，菜单栏和预警通知照常", "Not in the panel. The menu bar and alerts still use it.")
-        case (.speed, .detailed): L10n.t("速度和并发，下面画出最近 1 小时的每次回复和每分钟并发", "Speed and parallel requests, with the last hour plotted below.")
-        case (.speed, .compact): L10n.t("近 5 分钟的速度和最近 1 小时的折线", "The last 5 minutes and a line of the last hour.")
+        case (.speed, .detailed): L10n.t("速度和并发，下面是最近 1 小时的波形", "Speed and parallel requests, with a waveform of the last hour below.")
+        case (.speed, .compact): L10n.t("近 5 分钟的速度和最近 1 小时的小波形", "The last 5 minutes and a small waveform of the last hour.")
         case (.speed, .hidden): L10n.t("面板里不显示，菜单栏上仍然可以选速度", "Not in the panel. Speed can still be a menu bar value.")
-        case (.spend, .detailed): L10n.t("金额、预计、Token 构成、缓存命中率和各模型花费", "Amount, estimate, tokens, cache hit rate, and cost by model.")
+        case (.spend, .detailed): L10n.t("金额、预计、今日、Tokens、缓存命中率，用了几个模型时列出各花多少", "Amount, estimate, today, tokens, and cache hit rate, plus cost by model when there are several.")
         case (.spend, .compact): L10n.t("只留金额、预计和最近 14 天的柱状图", "Just the amount, the estimate, and the last 14 days.")
         case (.spend, .hidden): L10n.t("面板里不显示，菜单栏上仍然可以选费用", "Not in the panel. Costs can still be menu bar values.")
         }
@@ -592,7 +592,7 @@ private struct MenuBarItemsRow: View {
     }
 }
 
-/// 小条里的一列：和菜单栏上的样子一样。选中时亮起并上色，没选时变灰变暗，指针停上去半亮
+/// 小条里的一列：和菜单栏上的样子一样。选中时亮起，没选时变暗，指针停上去半亮
 private struct ValueToggle: View {
     let item: MenuBarItem
     let value: StatusIconRenderer.Value
@@ -635,9 +635,7 @@ private struct ValueToggle: View {
     }
 
     private var tone: Color {
-        guard let fraction = value.fraction else { return Palette.text }
-        let rgb = UsageTone.tone(for: fraction).components
-        return Color(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue)
+        value.tone == .calm ? Palette.text : Palette.tone(value.tone)
     }
 }
 
@@ -672,37 +670,31 @@ private struct MenuBarPreview: View {
     @Environment(\.settingsVisible) private var visible
 
     var body: some View {
-        let network = NetworkPlace.shared
+        let shield = NetworkPlace.shared.menuShield
         let selected = prefs.menuBarItems
         let showsValues = prefs.menuBarStyle == .iconPercent || prefs.menuBarStyle == .ringPercent
         let candidate = showsValues ? hovered.flatMap { selected.contains($0) ? nil : $0 } : nil
         let items = MenuBarItem.ordered(selected + (candidate.map { [$0] } ?? []))
-        let shield = network.menuShield
-        let loading = prefs.showExitSafety && shield == .loading
-        // 确认出口时每秒 30 帧转盾牌；显示速度时和面板、菜单栏一样每秒重算一次；其余时候不走
+        // 显示速度时和面板、菜单栏一样每秒重算一次；其余时候不走
         let speed = showsValues && items.contains(.speed)
         // 和菜单栏上的 Clawd 同一帧
         let frame = MascotAnimator.shared.frame
-        TimelineView(.animation(minimumInterval: loading ? 1.0 / 30.0 : 1, paused: !visible || !(loading || speed))) { context in
+        TimelineView(.animation(minimumInterval: 1, paused: !visible || !speed)) { _ in
             let values = currentValues(items, selected: selected, candidate: candidate)
-            let limits = values.compactMap(\.fraction)
-            let phase = loading
-                ? CGFloat(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.13) / 1.13) * .pi * 2
-                : 0
+            let limits = values.filter { $0.fraction != nil }
             let input = StatusIconRenderer.Input(
                 icon: prefs.menuBarIcon, style: prefs.menuBarStyle, values: values,
-                primary: limits.first ?? 0.42, secondary: 0.65, fraction: limits.max() ?? 0.42,
+                primary: limits.first.map { .init(fraction: $0.fraction ?? 0, tone: $0.tone) } ?? .init(fraction: 0.42),
+                secondary: .init(fraction: 0.65), tone: limits.map(\.tone).max() ?? .calm,
                 frame: frame,
-                showsSafety: (prefs.showExitSafety && shield != .none) || shield == .severe,
-                exitSafe: shield == .safe,
-                ipv6Direct: shield == .severe,
-                shieldLoading: loading,
-                shieldPhase: phase
+                exit: .init(shield, enabled: prefs.showExitSafety)
             )
             HStack(spacing: 14) {
                 Spacer()
                 Capsule().fill(Color.white.opacity(0.18)).frame(width: 14, height: 4)
+                // 平时是模板图，用正文的白色画
                 Image(nsImage: StatusIconRenderer.image(input))
+                    .foregroundStyle(.white)
                 Capsule().fill(Color.white.opacity(0.18)).frame(width: 22, height: 4)
                 Text("9:41").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.secondary)
             }

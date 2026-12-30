@@ -36,10 +36,8 @@ enum Palette {
     static let input = Color.white.opacity(0.62)
     static let output = Color.white.opacity(0.32)
 
-    /// 进度填充色随占用变化：绿、黄绿、琥珀、橙、红。
-    static func level(_ fraction: Double) -> Color {
-        Color(hex: UsageTone.tone(for: fraction).hex)
-    }
+    /// 限额的颜色：宽裕是绿，快到安全线是琥珀，超过是橙，快用完是红。
+    static func tone(_ tone: UsageTone) -> Color { Color(hex: tone.hex) }
 }
 
 enum Metrics {

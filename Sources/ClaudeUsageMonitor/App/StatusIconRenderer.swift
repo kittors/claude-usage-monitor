@@ -3,17 +3,42 @@ import SwiftUI
 import UsageCore
 
 /// 菜单栏图标绘制（CoreGraphics 实时绘制矢量）。
-/// 有官方用量时按占用上色；没有时用模板色，跟随菜单栏的深浅。
+/// 平时是模板图，和别的图标一样跟着菜单栏变黑变白，什么壁纸上都看得清；
+/// 只有额度快到安全线、超线、快用完，或者出口有危险时才上色，深色和浅色菜单栏各用一套颜色。
 @MainActor
 enum StatusIconRenderer {
-    /// 菜单栏上的一个数值：小标签说明含义，数值本身按占用上色
+    /// 菜单栏上的一个数值：小标签说明含义，数值要提醒时才上色
     struct Value: Equatable {
         var label: String
         var text: String
-        /// 限额的占用比例；费用为 nil（不上色）
+        /// 限额的占用比例；费用和速度为 nil
         var fraction: Double?
+        var tone: UsageTone = .calm
         /// 整列的不透明度（设置页预览里突出某一列、或预览将要加入的一列）
         var emphasis: Double = 1
+    }
+
+    /// 圆环、双条画的占比
+    struct Gauge: Equatable {
+        var fraction: Double
+        var tone: UsageTone = .calm
+    }
+
+    /// 出口的危险。安全时不画盾牌
+    enum ExitAlert: Equatable {
+        /// 出口在中国大陆、香港或澳门，或者确认不了
+        case risk
+        /// IPv6 直连，更重：Clawd 也一起变红
+        case severe
+
+        /// 安全、正在确认、还不知道时都没有。IPv6 直连不管开没开「出口安全」都要警告
+        init?(_ shield: MenuShield, enabled: Bool) {
+            switch shield {
+            case .severe: self = .severe
+            case .risk where enabled: self = .risk
+            default: return nil
+            }
+        }
     }
 
     struct Input: Equatable {
@@ -21,29 +46,33 @@ enum StatusIconRenderer {
         var style: MenuBarStyle
         /// 一个时单行显示；两个以上时每个数值一列，上面是小标签
         var values: [Value]
-        /// 圆环 / 上方条：主指标占比
-        var primary: Double
-        /// 下方条：每周占比
-        var secondary: Double
-        /// 图标和数值的颜色。没有官方用量时为 nil。
-        var fraction: Double?
+        /// 圆环 / 上方条：主指标
+        var primary: Gauge
+        /// 下方条：每周
+        var secondary: Gauge
+        /// 图标的颜色：显示出来的限额里最要紧的那一档
+        var tone: UsageTone = .calm
         /// Clawd 当前这一帧
         var frame: MascotFrame = .rest
-        /// 出口盾牌：Clawd 拿在手里；Claude 标志或圆环时放在数值右侧
-        var showsSafety: Bool = false
-        var exitSafe: Bool = false
-        /// IPv6 直连。比普通不安全更重，盾牌用实心警示。
-        var ipv6Direct: Bool = false
-        /// 安全出口正在重新确认：盾牌轮廓不变，里面的勾换成同一套绿色的短弧。
-        var shieldLoading: Bool = false
-        var shieldPhase: CGFloat = 0
-        /// 菜单栏是深色时，无用量的图标用白色
+        /// 出口有危险时才有盾牌：Clawd 拿在手里；Claude 标志或圆环时放在数值右侧
+        var exit: ExitAlert?
+        /// 菜单栏是深色的（系统按壁纸决定）：上色时用亮一些的颜色
         var onDarkMenuBar: Bool = true
 
         /// 画的是 Clawd（圆环样式时换成圆环）
         var showsMascot: Bool { icon == .mascot && style != .ringPercent }
         /// 盾牌拿在 Clawd 手里
-        var shieldInHand: Bool { showsSafety && showsMascot }
+        var shieldInHand: Bool { exit != nil && showsMascot }
+
+        /// 一处上色的都没有
+        var isPlain: Bool {
+            guard exit == nil, tone == .calm, values.allSatisfy({ $0.tone == .calm }) else { return false }
+            return switch style {
+            case .ringPercent: primary.tone == .calm
+            case .dualBars: primary.tone == .calm && secondary.tone == .calm
+            default: true
+            }
+        }
     }
 
     /// Clawd 的画框（官方 9×3 个字符）：菜单栏里一个象限像素 1pt 宽、2pt 高。
@@ -55,8 +84,8 @@ enum StatusIconRenderer {
         height: CGFloat(Mascot.frameRows) * mascotUnit.height
     )
 
-    /// 拿在 Clawd 手里的盾牌：和 Clawd 同一套像素画（1pt 一个像素），勾和叹号像 Clawd 的眼睛一样是镂空的。
-    /// 紧贴身体右侧、挡住右臂，和身体之间留 1pt 缝。安全时和 Clawd 同色；不安全、正在确认时变红；IPv6 直连时连 Clawd 一起变红。
+    /// 拿在 Clawd 手里的盾牌：和 Clawd 同一套像素画（1pt 一个像素），叹号像 Clawd 的眼睛一样是镂空的。
+    /// 紧贴身体右侧、挡住右臂，和身体之间留 1pt 缝。只在出口有危险时出现，红色；IPv6 直连时连 Clawd 一起变红。
     private enum HeldShield {
         static let origin = CGPoint(x: 16, y: 5)
         static let gap: CGFloat = 1
@@ -70,10 +99,7 @@ enum StatusIconRenderer {
             "..###..",
             "...#...",
         ]
-        static let check = [(5, 1), (4, 2), (1, 3), (3, 3), (2, 4)]
         static let alert = [(3, 1), (3, 2), (3, 4)]
-        /// 确认中依次亮起的三个点
-        static let dots = [(1, 3), (3, 3), (5, 3)]
         static var width: CGFloat { CGFloat(pixels[0].count) }
 
         /// 镂空掉 `holes` 之后的盾牌，每行连续的像素合成一个矩形
@@ -98,7 +124,7 @@ enum StatusIconRenderer {
     }
 
     static func image(_ input: Input) -> NSImage {
-        let glyph = glyphColor(input)
+        let glyph = color(input.tone, input: input)
         let showsText = input.style == .iconPercent || input.style == .ringPercent
         let stacked = showsText && input.values.count > 1
         // 两行（小标签 + 数值）需要整条菜单栏的高度
@@ -121,18 +147,18 @@ enum StatusIconRenderer {
         if text != nil { width += 4 + ceil(textSize.width) }
         if !columns.isEmpty { width += 5 + columns.reduce(0) { $0 + $1.width } + columnGap * CGFloat(columns.count - 1) }
         if input.style == .dualBars { width += 5 + 18 }
-        if input.showsSafety, !input.shieldInHand { width += 4 + shield }
+        if input.exit != nil, !input.shieldInHand { width += 4 + shield }
 
         let image = NSImage(size: NSSize(width: width, height: height), flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             ctx.saveGState()
             ctx.translateBy(x: 0, y: top)
             if input.style == .ringPercent {
-                drawRing(ctx, in: CGRect(x: 0, y: 1, width: 16, height: 16), fraction: input.primary, color: markColor(input.primary, input: input, fallback: glyph))
+                drawRing(ctx, in: CGRect(x: 0, y: 1, width: 16, height: 16), fraction: input.primary.fraction, color: color(input.primary.tone, input: input))
             } else if input.icon == .logo {
                 drawLogo(ctx, color: glyph)
-            } else if input.shieldInHand {
-                drawMascotWithShield(ctx, input, color: glyph)
+            } else if let exit = input.exit {
+                drawMascotWithShield(ctx, input, color: exit == .severe ? color(.critical, input: input) : glyph)
             } else {
                 drawMascot(ctx, input.frame, color: glyph)
             }
@@ -154,45 +180,40 @@ enum StatusIconRenderer {
             }
             if input.style == .dualBars {
                 let x = iconWidth + 5
-                drawBar(ctx, CGRect(x: x, y: top + 5, width: 18, height: 3), fraction: input.primary, color: markColor(input.primary, input: input, fallback: glyph))
-                drawBar(ctx, CGRect(x: x, y: top + 10, width: 18, height: 3), fraction: input.secondary, color: markColor(input.secondary, input: input, fallback: glyph))
+                drawBar(ctx, CGRect(x: x, y: top + 5, width: 18, height: 3), fraction: input.primary.fraction, color: color(input.primary.tone, input: input))
+                drawBar(ctx, CGRect(x: x, y: top + 10, width: 18, height: 3), fraction: input.secondary.fraction, color: color(input.secondary.tone, input: input))
                 cursor = x + 18
             }
-            if input.showsSafety, !input.shieldInHand {
+            if let exit = input.exit, !input.shieldInHand {
                 drawShield(
                     ctx,
                     in: CGRect(x: cursor + 4, y: (height - shield) / 2, width: shield, height: shield),
-                    safe: input.exitSafe,
-                    severe: input.ipv6Direct,
-                    loading: input.shieldLoading,
-                    phase: input.shieldPhase
+                    severe: exit == .severe, color: color(.critical, input: input)
                 )
             }
             return true
         }
-        image.isTemplate = input.fraction == nil && !input.showsSafety && input.values.allSatisfy { $0.fraction == nil }
+        image.isTemplate = input.isPlain
         return image
     }
 
     /// 多个数值时的一列：小标签在上、数值在下，两行居中对齐
+    @MainActor
     private struct Column {
         let label: NSAttributedString
         let value: NSAttributedString
         let width: CGFloat
 
         init(_ item: Value, input: Input) {
-            // 标签和费用用中性色（深色菜单栏为白、浅色为黑），只有限额的数值按占用上色
-            let base = input.onDarkMenuBar ? NSColor.white : NSColor.black
+            // 标签总是中性色（深色菜单栏为白、浅色为黑），数值要提醒时才上色
+            let base = StatusIconRenderer.color(.calm, input: input)
             let labelFont = NSFont.systemFont(ofSize: 7.5, weight: .semibold)
             label = NSAttributedString(string: item.label, attributes: [
                 .font: labelFont,
-                .foregroundColor: base.withAlphaComponent(0.62 * item.emphasis),
+                .foregroundColor: base.withAlphaComponent(0.7 * item.emphasis),
                 .kern: 0.2,
             ])
-            let valueColor: NSColor = (item.fraction.map {
-                let rgb = UsageTone.tone(for: $0).components
-                return NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
-            } ?? base).withAlphaComponent(item.emphasis)
+            let valueColor = StatusIconRenderer.color(item.tone, input: input).withAlphaComponent(item.emphasis)
             value = NSAttributedString(string: item.text, attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
                 .foregroundColor: valueColor,
@@ -208,19 +229,14 @@ enum StatusIconRenderer {
         }
     }
 
-    private static func glyphColor(_ input: Input) -> NSColor {
-        guard let fraction = input.fraction else {
-            return input.onDarkMenuBar ? .white : .black
-        }
-        let rgb = UsageTone.tone(for: fraction).components
-        return NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+    /// 宽裕时是菜单栏自己的黑或白，要提醒时按深浅各取一套
+    private static func color(_ tone: UsageTone, input: Input) -> NSColor {
+        guard tone != .calm else { return input.onDarkMenuBar ? .white : .black }
+        return NSColor(hex: input.onDarkMenuBar ? tone.hex : tone.hexOnLight)
     }
 
-    /// 和面板图标同一套语言：圆角细线、浅填充。安全是勾，不安全是叹号。直连时填充加重。
-    /// 确认中用警示红，勾的位置换成一段圆头短弧，大小和位置都不变。
-    private static func drawShield(_ ctx: CGContext, in rect: CGRect, safe: Bool, severe: Bool, loading: Bool, phase: CGFloat) {
-        let rgb = (safe && !severe && !loading ? UsageTone.calm : UsageTone.critical).components
-        let color = NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+    /// 和面板图标同一套语言：圆角细线、浅填充，中间是叹号。IPv6 直连时填满
+    private static func drawShield(_ ctx: CGContext, in rect: CGRect, severe: Bool, color: NSColor) {
         let path = CGMutablePath()
         path.move(to: CGPoint(x: rect.midX, y: rect.minY + 0.7))
         path.addLine(to: CGPoint(x: rect.maxX - 0.9, y: rect.minY + 2.6))
@@ -240,58 +256,25 @@ enum StatusIconRenderer {
         ctx.setLineJoin(.round)
         ctx.setLineCap(.round)
         ctx.addPath(path)
-        ctx.setFillColor(color.withAlphaComponent(severe ? 0.72 : 0.22).cgColor)
+        ctx.setFillColor(color.withAlphaComponent(severe ? 0.85 : 0.22).cgColor)
         ctx.fillPath()
         ctx.addPath(path)
         ctx.setStrokeColor(color.cgColor)
         ctx.strokePath()
 
-        if loading {
-            let center = CGPoint(x: rect.midX, y: rect.midY + 0.35)
-            let radius: CGFloat = 2.35
-            ctx.setLineWidth(1.2)
-            ctx.setLineCap(.round)
-            ctx.setStrokeColor(color.withAlphaComponent(0.28).cgColor)
-            ctx.addArc(center: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
-            ctx.setStrokeColor(color.cgColor)
-            let start = -CGFloat.pi / 2 + phase
-            ctx.addArc(center: center, radius: radius, startAngle: start, endAngle: start + .pi * 1.25, clockwise: false)
-            ctx.strokePath()
-            return
-        }
-        if severe {
-            ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setFillColor(NSColor.white.cgColor)
-        }
-        if safe && !severe {
-            ctx.move(to: CGPoint(x: rect.midX - 2.35, y: rect.midY - 0.15))
-            ctx.addLine(to: CGPoint(x: rect.midX - 0.7, y: rect.midY + 1.55))
-            ctx.addLine(to: CGPoint(x: rect.midX + 2.45, y: rect.midY - 1.85))
-            ctx.strokePath()
-        } else {
-            ctx.move(to: CGPoint(x: rect.midX, y: rect.midY - 2.15))
-            ctx.addLine(to: CGPoint(x: rect.midX, y: rect.midY + 0.35))
-            ctx.strokePath()
-            if !severe { ctx.setFillColor(color.cgColor) }
-            ctx.fillEllipse(in: CGRect(x: rect.midX - 0.7, y: rect.midY + 1.35, width: 1.4, height: 1.4))
-        }
+        let mark = severe ? NSColor.white : color
+        ctx.setStrokeColor(mark.cgColor)
+        ctx.setFillColor(mark.cgColor)
+        ctx.move(to: CGPoint(x: rect.midX, y: rect.midY - 2.15))
+        ctx.addLine(to: CGPoint(x: rect.midX, y: rect.midY + 0.35))
+        ctx.strokePath()
+        ctx.fillEllipse(in: CGRect(x: rect.midX - 0.7, y: rect.midY + 1.35, width: 1.4, height: 1.4))
     }
 
     private static func drawMascotWithShield(_ ctx: CGContext, _ input: Input, color: NSColor) {
-        let rgb = UsageTone.critical.components
-        let red = NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
-        let alarmed = input.shieldLoading || input.ipv6Direct || !input.exitSafe
-        let holes: [(Int, Int)]
-        if input.shieldLoading {
-            let lit = Int(input.shieldPhase / (.pi * 2) * 4) % 4
-            holes = Array(HeldShield.dots.prefix(lit))
-        } else {
-            holes = alarmed ? HeldShield.alert : HeldShield.check
-        }
         // 在透明图层里画：让出缝隙只擦掉 Clawd，不会擦到菜单栏
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        drawMascot(ctx, input.frame, color: input.ipv6Direct ? red : color)
+        drawMascot(ctx, input.frame, color: color)
         ctx.saveGState()
         ctx.setBlendMode(.clear)
         ctx.addPath(HeldShield.path())
@@ -299,8 +282,8 @@ enum StatusIconRenderer {
         ctx.setLineJoin(.miter)
         ctx.drawPath(using: .fillStroke)
         ctx.restoreGState()
-        ctx.addPath(HeldShield.path(holes: holes))
-        ctx.setFillColor((alarmed ? red : color).cgColor)
+        ctx.addPath(HeldShield.path(holes: HeldShield.alert))
+        ctx.setFillColor(Self.color(.critical, input: input).cgColor)
         ctx.fillPath()
         ctx.endTransparencyLayer()
     }
@@ -375,12 +358,6 @@ enum StatusIconRenderer {
         }
     }
 
-    private static func markColor(_ fraction: Double, input: Input, fallback: NSColor) -> NSColor {
-        guard input.fraction != nil else { return fallback }
-        let rgb = UsageTone.tone(for: fraction).components
-        return NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
-    }
-
     private static func drawRing(_ ctx: CGContext, in rect: CGRect, fraction: Double, color: NSColor) {
         let lineWidth: CGFloat = 2.2
         let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -409,5 +386,14 @@ enum StatusIconRenderer {
         ctx.setFillColor(color.cgColor)
         ctx.addPath(CGPath(roundedRect: fill, cornerWidth: radius, cornerHeight: radius, transform: nil))
         ctx.fillPath()
+    }
+}
+
+private extension NSColor {
+    convenience init(hex: UInt32) {
+        self.init(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255, alpha: 1
+        )
     }
 }

@@ -47,8 +47,8 @@ struct LimitsSection: View {
     private func statusTip(_ official: OfficialUsageService) -> Tip {
         var notes = [L10n.t(
             // 「/」后面加不换行的连接符，「/usage」不会断在两行
-            "来自 Claude 官方用量接口，和 Claude Code 的 /\u{2060}usage 相同。Claude Code 正在使用时，消耗够让数字变化就同步；Claude Code 自己查到的新数字也会直接用上。随时可以点「立即刷新」",
-            "From the same endpoint as Claude Code /\u{2060}usage. While Claude Code is in use, it syncs once usage is enough to change the numbers, and picks up any newer numbers Claude Code has checked. Refresh works any time."
+            "和 Claude Code 的 /\u{2060}usage 是同一个官方数字，正在使用时自动同步",
+            "The same official numbers as Claude Code /\u{2060}usage, synced while Claude Code is in use"
         )]
         if official.usage != nil, Self.staleReason(official.state) != nil {
             notes.insert(official.isRateLimited
@@ -129,7 +129,7 @@ struct LimitsSection: View {
     }
 }
 
-/// 展开时的内容。详细：每项三行，名字和百分比、进度条、重置时间；简洁：每项一行。没有官方数据时说明原因
+/// 展开时的内容：一张走势大图，其余的限额各一行。没有官方数据时说明原因
 private struct LimitsContent: View {
     let store: UsageStore
     let prefs: Preferences
@@ -140,13 +140,7 @@ private struct LimitsContent: View {
             if rows.isEmpty {
                 LimitsUnavailable(store: store)
             } else {
-                if prefs.limitsDisplay == .compact {
-                    CompactLimits(rows: rows)
-                } else {
-                    ForEach(rows) { row in
-                        LimitRowView(row: row, style: prefs.resetTimeStyle, countdown: prefs.showsResetCountdown)
-                    }
-                }
+                LimitBoard(store: store, prefs: prefs, rows: rows)
                 // 登录失效时，上面是上次同步的数字
                 if store.official.state.awaitingLogin {
                     LimitsUnavailable(store: store)
@@ -173,7 +167,7 @@ private struct LimitsUnavailable: View {
     }
 }
 
-/// 收起后标题右侧：每项的短名字和百分比，百分比和进度条同色。没有数据时写原因。
+/// 收起后标题右侧：每项的短名字和百分比，快到安全线时百分比才上色。没有数据时写原因。
 /// 现在取不到新数字时（登录失效、请求失败），百分比不上色，后面写上原因，免得把上次的数字当成现在的。
 /// 悬停时列出每项的全名和什么时候重置，不用展开也能看到
 private struct LimitsSummary: View {
@@ -199,7 +193,7 @@ private struct LimitsSummary: View {
                         Text(row.shortTitle)
                         Text("\(row.percent)%")
                             .fontWeight(.medium)
-                            .foregroundStyle(stale == nil ? Palette.level(row.fraction) : Palette.secondary)
+                            .foregroundStyle(stale == nil && row.tone() != .calm ? Palette.tone(row.tone()) : Palette.secondary)
                             .monospacedDigit()
                             .contentTransition(.numericText(value: row.fraction))
                     }
@@ -228,197 +222,26 @@ private struct LimitsSummary: View {
     }
 }
 
-/// 简洁：每项一行，名字、进度条、百分比排成三列，进度条从同一处开始、到同一处结束。
-/// 全名、重置时间、还剩多久和安全线写在悬停说明里，整行都可以悬停
-private struct CompactLimits: View {
-    let rows: [LimitRow]
-
-    /// 行距的一半。每行上下各补这么多当作悬停区域：相邻两行连在一起，从一行移到下一行时说明直接换过去
-    private static let halfGap: CGFloat = 5.5
-
-    var body: some View {
-        // 安全线随时间前进：5 小时窗口里 1% 是 3 分钟，10 秒走一次就够
-        TimelineView(.periodic(from: .now, by: 10)) { context in
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(rows) { row in
-                    let line = row.paceLine(now: context.date)
-                    let color = Palette.level(row.fraction)
-                    let tip = row.tip(line, now: context.date, detailed: false)
-                    HStack(spacing: 12) {
-                        // 名字和百分比都按这一列里最宽的那个占位
-                        ZStack(alignment: .leading) {
-                            ForEach(rows) { Text($0.shortTitle).hidden() }
-                            Text(row.shortTitle)
-                                .foregroundStyle(Palette.text)
-                        }
-                        .font(.rowLabel)
-                        .lineLimit(1)
-                        // 指着进度条时也提亮安全区；安全线是多少写在下面浮起的说明里
-                        ThinBar(
-                            fraction: row.fraction, color: color,
-                            mark: line?.fraction, exceeded: line?.isExceeded(by: row.fraction) ?? false,
-                            onPoint: { _ in }
-                        )
-                        ZStack(alignment: .trailing) {
-                            ForEach(rows) { Text("\($0.percent)%").hidden() }
-                            Text("\(row.percent)%")
-                                .foregroundStyle(color)
-                                .contentTransition(.numericText(value: row.fraction))
-                        }
-                        .font(.rowValue)
-                        .monospacedDigit()
-                    }
-                    .padding(.vertical, Self.halfGap)
-                    .contentShape(Rectangle())
-                    .tip("limit.\(row.id)") { tip }
-                    // 读屏不会悬停：一行读成一句，说明里的内容当作提示读出来
-                    .accessibilityElement(children: .combine)
-                    .accessibilityHint(tip?.plainText ?? "")
-                }
-            }
-            .padding(.vertical, -Self.halfGap)
-        }
-    }
-}
-
-private struct LimitRowView: View {
-    let row: LimitRow
-    /// 重置时间的写法，以及要不要在右侧显示精确到秒的倒计时
-    let style: ResetTimeStyle
-    let countdown: Bool
-    /// 刚刚上涨了多少，几秒后淡出
-    @State private var rise: Int?
-    @State private var riseCount = 0
-    /// 指针停在进度条上：下面那一行换成安全线是多少、还能用多少
-    @State private var pointing = false
-
-    var body: some View {
-        let color = Palette.level(row.fraction)
-        // 每秒刷新：倒计时、随时间前进的安全线和悬停说明用同一个时刻
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let line = row.paceLine(now: context.date)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(row.title)
-                        .font(.rowLabel)
-                        .foregroundStyle(Palette.text)
-                    Spacer()
-                    if let rise {
-                        Text("+\(rise)%")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(color.opacity(0.8))
-                            .monospacedDigit()
-                            .transition(.opacity.combined(with: .offset(y: 4)))
-                    }
-                    Text("\(row.percent)%")
-                        .font(.rowValue)
-                        .foregroundStyle(color)
-                        .monospacedDigit()
-                        .contentTransition(.numericText(value: row.fraction))
-                }
-                ThinBar(
-                    fraction: row.fraction, color: color,
-                    mark: line?.fraction, exceeded: line?.isExceeded(by: row.fraction) ?? false,
-                    onPoint: { inside in withAnimation(.quiet) { pointing = inside } }
-                )
-                if row.reset != .none {
-                    caption(now: context.date, line: line)
-                }
-            }
-            .contentShape(Rectangle())
-            .tip("limit.\(row.id)") { row.tip(line, now: context.date, detailed: true, style: style, countdown: countdown) }
-        }
-        .onChange(of: row.percent) { old, new in
-            guard new > old else { return }
-            withAnimation(.easeOut(duration: 0.25)) { rise = new - old }
-            riseCount += 1
-        }
-        .task(id: riseCount) {
-            guard rise != nil else { return }
-            try? await Task.sleep(for: .seconds(2.6))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.4)) { rise = nil }
-        }
-    }
-
-    /// 进度条下面一行：左边什么时候重置，右边（打开倒计时时）还剩多久。
-    /// 指针停在进度条上时，左边换成安全线的说明，写在这一行里而不是浮在进度条上方，不会盖住上一行的标题
-    private func caption(now: Date, line: LimitPace.Line?) -> some View {
-        let caption = resetCaption(now: now)
-        let note = pointing ? row.safeLineNote(line) : nil
-        return HStack(spacing: 8) {
-            ZStack(alignment: .leading) {
-                Text(caption.text)
-                    .opacity(note == nil ? 1 : 0)
-                if let note {
-                    HStack(spacing: 5) {
-                        Text(note.value)
-                        Text("·")
-                        Text(note.detail)
-                            .foregroundStyle(note.alert ? Palette.critical : Palette.secondary)
-                    }
-                    .foregroundStyle(Palette.secondary)
-                    .transition(.opacity)
-                }
-            }
-            Spacer(minLength: 8)
-            if let remaining = caption.remaining {
-                Text(remaining)
-                    .foregroundStyle(Palette.secondary)
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(Palette.tertiary)
-        .monospacedDigit()
-        .lineLimit(1)
-    }
-
-    /// 左边是什么时候重置，右边（打开倒计时时）是还剩多久，精确到秒
-    private func resetCaption(now: Date) -> (text: String, remaining: String?) {
-        let date: Date
-        switch row.reset {
-        case .countdown(let reset):
-            guard reset > now else { return (L10n.t("已重置", "Reset"), nil) }
-            // 默认写法下，5 小时窗口本来就显示「还剩多久」
-            if style == .weekday && !countdown {
-                let left = Fmt.countdown(reset.timeIntervalSince(now))
-                return (L10n.t("\(left)后重置", "Resets in \(left)"), nil)
-            }
-            date = reset
-        case .weekday(let reset):
-            guard reset > now else { return (L10n.t("已重置", "Reset"), nil) }
-            date = reset
-        case .elapsed: return (L10n.t("已重置", "Reset"), nil)
-        case .idle: return (L10n.t("空闲中", "Idle"), nil)
-        case .none: return ("", nil)
-        }
-        let moment = LimitsSection.resetMoment(date, style: style)
-        return (L10n.t("\(moment) 重置", "Resets \(moment)"), countdown ? LimitsSection.clock(date.timeIntervalSince(now)) : nil)
-    }
-}
-
 extension LimitRow {
-    /// 安全线在哪，还能用多少或超了多少：「28.6%」「还可用 2.6%」
+    /// 安全线在哪，还能用多少或超了多少：「28.6%」「2.6%」「距安全线 2.6%」
     @MainActor
-    func safeLine(_ line: LimitPace.Line) -> (mark: String, detail: String, alert: Bool) {
+    func safeLine(_ line: LimitPace.Line) -> (mark: String, amount: String, detail: String, alert: Bool) {
         let mark = Self.percent(line.fraction)
         if line.isExceeded(by: fraction) {
             let over = Self.percent(fraction - line.fraction)
-            return (mark, L10n.t("超出 \(over)", "\(over) over"), true)
+            return (mark, over, L10n.t("超出安全线 \(over)", "\(over) over the line"), true)
         }
         if fraction > line.fraction {
-            return (mark, L10n.t("窗口刚开始", "Just started"), false)
+            return (mark, "–", L10n.t("窗口刚开始", "Just started"), false)
         }
         let left = Self.percent(line.fraction - fraction)
-        return (mark, L10n.t("还可用 \(left)", "\(left) left"), false)
+        return (mark, left, L10n.t("距安全线 \(left)", "\(left) to spare"), false)
     }
 
-    /// 安全线是多少，还能用多少或超了多少：「安全线 28.6%」「还可用 2.6%」
-    @MainActor
-    func safeLineNote(_ line: LimitPace.Line?) -> (value: String, detail: String, alert: Bool)? {
-        guard let line else { return nil }
-        let s = safeLine(line)
-        return (L10n.t("安全线 \(s.mark)", "Safe line \(s.mark)"), s.detail, s.alert)
+    /// 推算的时刻只写个大概：每周取整点，5 小时取 5 分钟
+    static func rough(_ date: Date, weekly: Bool) -> Date {
+        let step: TimeInterval = weekly ? 3600 : 300
+        return Date(timeIntervalSince1970: (date.timeIntervalSince1970 / step).rounded() * step)
     }
 
     /// 保留一位小数，正好是整数时不带：28.6%、50%
@@ -427,68 +250,57 @@ extension LimitRow {
         return tenths.truncatingRemainder(dividingBy: 10) == 0 ? "\(Int(tenths / 10))%" : String(format: "%.1f%%", tenths / 10)
     }
 
-    /// 悬停说明。简洁时一行里只有短名字和百分比：写上全名、重置时刻、还剩多久和安全线。
-    /// 详细时下面那一行写了重置时间（指着进度条时换成安全线），只补那一行没写的，再说明安全线是怎么来的：
-    /// 5 小时用默认写法又没开倒计时，那一行是「2 小时 30 分后重置」，补上具体时刻；每周用默认写法时只写了星期，补上日期；
-    /// 没开倒计时就补上还剩多久
+    /// 悬停说明：全名和百分比，安全线在哪、还能用多少，什么时候重置，最后一句说明安全线是什么意思
     @MainActor
-    func tip(_ line: LimitPace.Line?, now: Date, detailed: Bool, style: ResetTimeStyle = .fullDate, countdown: Bool = true) -> Tip? {
+    func tip(_ line: LimitPace.Line?, now: Date, forecast: LimitForecast? = nil) -> Tip {
         var rows: [Tip.Row] = []
         var notes: [String] = []
+        if let line {
+            let s = safeLine(line)
+            let tone = tone(now: now)
+            rows.append(.init(line.day == nil ? L10n.t("此刻的安全线", "Safe line now") : L10n.t("今天的安全线", "Safe line today"), s.mark))
+            rows.append(.init(s.alert ? L10n.t("超出", "Over by") : L10n.t("还可用", "Left today"), s.amount, color: tone == .calm ? nil : Palette.tone(tone)))
+            notes.append(meaning(line))
+        }
         switch reset {
         case .countdown(let date), .weekday(let date):
             guard date > now else { break }
-            var fiveHour = false
-            if case .countdown = reset { fiveHour = true }
-            let showsMoment = !detailed || (style == .weekday && !(fiveHour && countdown))
-            let showsLeft = !detailed || (!countdown && !(fiveHour && style == .weekday))
-            if showsMoment {
-                rows.append(.init(L10n.t("重置", "Resets"), LimitsSection.longMoment(date)))
-            }
-            if showsLeft {
-                rows.append(.init(L10n.t("还剩", "Time left"), Fmt.countdown(date.timeIntervalSince(now), showSeconds: false)))
+            rows.append(.init(L10n.t("重置", "Resets"), LimitsSection.longMoment(date), separated: !rows.isEmpty))
+            rows.append(.init(L10n.t("还剩", "Time left"), Fmt.countdown(date.timeIntervalSince(now), showSeconds: false)))
+            if let forecast, percent < 100 {
+                var weekly = true
+                if case .countdown = reset { weekly = false }
+                if let runsOut = forecast.runsOut {
+                    rows.append(.init(L10n.t("预计用完", "Runs out"), LimitsSection.longMoment(Self.rough(runsOut, weekly: weekly)), color: Palette.tone(.over), separated: true))
+                } else {
+                    let end = Int((forecast.atReset * 100).rounded())
+                    rows.append(.init(L10n.t("预计到重置", "By the reset"), L10n.t("约 \(end)%", "~\(end)%"), separated: true))
+                }
+                notes.append(weekly ? L10n.t("预计照近 24 小时的速度往后推", "Projected at the pace of the last 24 hours")
+                                    : L10n.t("预计照近 1 小时的速度往后推", "Projected at the pace of the last hour"))
             }
         case .elapsed:
-            let at = resetsAt.map { L10n.t("（\(LimitsSection.longMoment($0))）", " (\(LimitsSection.longMoment($0)))") } ?? ""
-            notes.append(L10n.t("已到重置时间\(at)，正在等待同步新窗口的数据", "The reset time\(at) has passed. Waiting for the new window to sync."))
+            notes.append(L10n.t("已到重置时间，正在等待同步新窗口的数据", "The reset time has passed. Waiting for the new window to sync."))
         case .idle:
             notes.append(L10n.t("现在没有进行中的 5 小时窗口，下一次请求时开始计时", "No 5-hour window is running. The next request starts one."))
         case .none:
             break
         }
-        if let line {
-            if !detailed {
-                let s = safeLine(line)
-                rows.append(.init(L10n.t("安全线", "Safe line"), "\(s.mark) · \(s.detail)", color: s.alert ? Palette.critical : nil))
-            }
-            notes.append(lineExplanation(line))
-        }
-        let tip = Tip(title: detailed ? nil : title, rows: rows, note: notes.isEmpty ? nil : notes.joined(separator: "\n"))
-        return tip.isEmpty ? nil : tip
+        return Tip(title: title, value: "\(percent)%", rows: rows, note: notes.isEmpty ? nil : notes.joined(separator: "\n"))
     }
 
-    /// 进度条上那根白线是怎么来的，超了会怎样
+    /// 安全线是什么意思，超了会怎样
     @MainActor
-    private func lineExplanation(_ line: LimitPace.Line) -> String {
-        var text: String
-        if let day = line.day {
-            text = L10n.t(
-                "进度条上的白线是安全线：今天是这一周的第 \(day) 天，今天结束前用到 \(day)/7 都不会提前用完。",
-                "The white line is the safe line: day \(day) of 7, so staying under \(day)/7 by the end of today lasts the week."
-            )
-        } else {
-            let elapsed = Fmt.countdown(line.elapsed, showSeconds: false)
-            text = L10n.t(
-                "进度条上的白线是安全线：5 小时已过 \(elapsed)，用量不超过它就能撑到重置。",
-                "The white line is the safe line: \(elapsed) of the 5 hours have passed, so staying under it lasts until the reset."
-            )
-        }
+    private func meaning(_ line: LimitPace.Line) -> String {
         if line.isExceeded(by: fraction) {
-            text += L10n.t("照这个速度会在重置前用完。", " At this pace the limit runs out before the reset.")
-        } else if line.settling, fraction > line.fraction {
-            text += L10n.t("窗口刚开始，先不提示超线。", " The window just started, so going over is not flagged yet.")
+            return L10n.t("照这个速度会在重置前用完", "At this pace the limit runs out before the reset")
         }
-        return text
+        guard line.day != nil else {
+            return line.settling && fraction > line.fraction
+                ? L10n.t("窗口刚开始，先不提示超线", "The window just started, so going over is not flagged yet")
+                : L10n.t("安全线随时间上升，不超过它就能撑到重置", "The safe line rises with time. Stay under it and the limit lasts until the reset")
+        }
+        return L10n.t("安全线每天上一级，不超过它就能撑到重置", "The safe line steps up each day. Stay under it and the limit lasts until the reset")
     }
 
     /// 收起后的说明里每项一句：今天 22:00 重置、空闲中、已重置
@@ -649,95 +461,31 @@ struct CycleSection: View {
         let figures = SpanFigures.all(snapshot, money: money)
 
         CollapsibleSection(.spend, title: L10n.t("本期消耗", "Spend"), prefs: prefs, spacing: 10) {
-            // 日期区间写在标题右侧。还没同步每周限额时本周没有区间，下面会说明
+            // 标题右侧只写日期，精确到秒的起止时刻在金额的说明里。还没同步每周限额时本周没有区间，下面会说明
             SpanLayers(prefs: prefs, alignment: .trailing) { s in
-                Text(figures[s]?.range ?? "")
+                Text(figures[s]?.days ?? "")
             }
             .monospacedDigit()
         } summary: {
             SpendSummary(prefs: prefs, snapshot: snapshot, money: money)
         } content: {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 SpanTabs(prefs: prefs)
                 SpanAvailable(prefs: prefs, snapshot: snapshot) {
-                    if prefs.spendDisplay == .compact {
-                        // 简洁：只留金额、预计和最近 14 天
+                    VStack(alignment: .leading, spacing: 0) {
+                        // 每分钟刷新：日均和预计随时间变化，没有新消耗时也不会停在旧值上
                         TimelineView(.periodic(from: .now, by: 60)) { context in
                             CycleHeader(snapshot: snapshot, prefs: prefs, now: context.date)
                         }
-                    } else {
-                        details(figures, money: money)
+                        // 简洁：只留金额、预计和最近 14 天
+                        if prefs.spendDisplay == .detailed {
+                            SpanStats(prefs: prefs, figures: figures)
+                                .padding(.top, 14)
+                            ModelLists(prefs: prefs, snapshot: snapshot, money: money)
+                        }
                     }
                 }
             }
-        }
-    }
-
-    /// 详细：金额下面再列 Token 构成、缓存命中率和各模型的花费
-    private func details(_ figures: [CostSpan: SpanFigures], money: MoneyFormat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                // 每分钟刷新：日均和预计随时间变化，没有新消耗时也不会停在旧值上
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    CycleHeader(snapshot: snapshot, prefs: prefs, now: context.date)
-                }
-
-                HStack(spacing: 0) {
-                    SpanStat(prefs: prefs, label: L10n.t("总 Tokens", "Tokens"), values: figures.mapValues(\.tokens), help: figures.mapValues(\.tokensHelp))
-                    Spacer()
-                    SpanStat(prefs: prefs, label: L10n.t("请求", "Requests"), values: figures.mapValues(\.requests))
-                    Spacer()
-                    // 今天的花费不随周期变化
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(L10n.t("今日", "Today"))
-                            .font(.caption)
-                            .foregroundStyle(Palette.tertiary)
-                        Text(money.whole(snapshot.today?.cost ?? 0))
-                            .font(.rowValue)
-                            .foregroundStyle(Palette.text)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                    }
-                }
-
-                HStack(alignment: .top, spacing: 0) {
-                    TokenColumn(prefs: prefs, label: L10n.t("新增输入", "Input"), color: Palette.input, figures: figures.mapValues(\.input),
-                                note: L10n.t("没有命中缓存的新输入，按原价计费", "New input not served from the cache, billed at the full price"))
-                    TokenColumn(prefs: prefs, label: L10n.t("输出", "Output"), color: Palette.output, figures: figures.mapValues(\.output),
-                                note: L10n.t("回复的内容，思考的 token 也算在里面", "The replies, thinking included"))
-                    TokenColumn(prefs: prefs, label: L10n.t("缓存创建", "Cache write"), color: Palette.cacheWrite, figures: figures.mapValues(\.cacheWrite),
-                                note: L10n.t("写进缓存的输入，按输入价的 1.25 倍（5 分钟）或 2 倍（1 小时）计费", "Input written to the cache, billed at 1.25× (5 minutes) or 2× (1 hour) the input price"))
-                    TokenColumn(prefs: prefs, label: L10n.t("缓存命中", "Cache read"), color: Palette.cacheRead, figures: figures.mapValues(\.cacheRead),
-                                note: L10n.t("从缓存读出的输入，单价远低于原价输入", "Input read from the cache, billed far below the full input price"))
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(L10n.t("缓存命中率", "Cache hit rate"))
-                            .font(.rowLabel)
-                            .foregroundStyle(Palette.text)
-                        Spacer()
-                        SpanLayers(prefs: prefs, alignment: .trailing) { s in
-                            if let f = figures[s] {
-                                Text(f.saved)
-                                    .tip("spend.saved.\(s.rawValue)") { Tip(L10n.t("如果没有 Prompt Caching，这些命中缓存的 token 需要按原价计费", "Without prompt caching, these tokens would be billed at the full input price.")) }
-                            }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(Palette.tertiary)
-                        SpanLayers(prefs: prefs, alignment: .trailing) { s in
-                            if let f = figures[s] {
-                                Text(f.hitRate).contentTransition(.numericText(value: f.hitRateValue))
-                            }
-                        }
-                        .font(.rowValue)
-                        .foregroundStyle(Palette.text)
-                        .monospacedDigit()
-                    }
-                    SpanBar(prefs: prefs, fractions: figures.mapValues(\.hitRateValue))
-                }
-            }
-            ModelLists(prefs: prefs, snapshot: snapshot, money: money)
         }
     }
 
@@ -762,42 +510,86 @@ private extension UsageSnapshot {
 
 /// 一个周期在本期消耗区要显示的文字。数据或货币变了才重新算，切换周期时直接取用。
 private struct SpanFigures {
-    var range: String
-    var tokens: String
-    var tokensHelp: String
-    var requests: String
-    var saved: String
-    var hitRate: String
-    var hitRateValue: Double
-    var input: TokenColumn.Figure
-    var output: TokenColumn.Figure
-    var cacheWrite: TokenColumn.Figure
-    var cacheRead: TokenColumn.Figure
+    /// 一项统计：名称、数值和指着它时的说明
+    struct Stat {
+        var label: String
+        var value: String
+        var tip: Tip
+    }
+
+    var days: String
+    var stats: [Stat]
 
     @MainActor
     static func all(_ snapshot: UsageSnapshot, money: MoneyFormat) -> [CostSpan: SpanFigures] {
         var result: [CostSpan: SpanFigures] = [:]
         for span in CostSpan.allCases {
             guard let p = snapshot.period(span) else { continue }
-            let costs = p.categories
-            func column(_ tokens: Int64, _ cost: Double) -> TokenColumn.Figure {
-                TokenColumn.Figure(tokens: tokens, cost: cost, amount: Fmt.magnitude(tokens), money: money.whole(cost))
-            }
-            result[span] = SpanFigures(
-                range: UsageCalculator.periodRange(start: p.start, end: p.end, calendar: .current, locale: Localization.shared.locale),
-                tokens: Fmt.magnitude(p.tokens.total),
-                tokensHelp: L10n.t("共 \(Fmt.grouped(p.tokens.total)) tokens", "\(Fmt.grouped(p.tokens.total)) tokens in total"),
-                requests: L10n.t("\(Fmt.grouped(p.requests)) 次", Fmt.grouped(p.requests)),
-                saved: L10n.t("省 \(money.compact(costs.savings))", "Saved \(money.compact(costs.savings))"),
-                hitRate: Fmt.percent(p.tokens.cacheHitRate, digits: 1),
-                hitRateValue: p.tokens.cacheHitRate,
-                input: column(p.tokens.input, costs.input),
-                output: column(p.tokens.output, costs.output),
-                cacheWrite: column(p.tokens.cacheWrite, costs.cacheWrite),
-                cacheRead: column(p.tokens.cacheRead, costs.cacheRead)
-            )
+            // 选「每日」时今天的花费就是上面的大数字，这一格换成请求次数
+            let first = span == .day ? requests(p) : today(snapshot, money: money)
+            result[span] = SpanFigures(days: days(p), stats: [first, tokens(p, money: money), cache(p, money: money)])
         }
         return result
+    }
+
+    /// 12月29日 – 1月29日；只有一天时写哪天、星期几
+    @MainActor
+    private static func days(_ p: PeriodUsage) -> String {
+        p.dayCount == 1 ? CycleSection.dayWithWeekday(p.start) : "\(CycleSection.day(p.start)) – \(CycleSection.day(p.lastDay))"
+    }
+
+    @MainActor
+    private static func today(_ snapshot: UsageSnapshot, money: MoneyFormat) -> Stat {
+        let cost = snapshot.today?.cost ?? 0
+        var rows: [Tip.Row] = []
+        if let today = snapshot.today {
+            rows.append(.init(L10n.t("请求", "Requests"), L10n.t("\(Fmt.grouped(today.requests)) 次", Fmt.grouped(today.requests))))
+            rows.append(.init("Tokens", Fmt.magnitude(today.tokens.total)))
+        }
+        if let yesterday = snapshot.daily.dropLast().last {
+            rows.append(.init(L10n.t("昨天", "Yesterday"), money.whole(yesterday.cost), separated: true))
+        }
+        return Stat(label: L10n.t("今日", "Today"), value: money.whole(cost),
+                    tip: Tip(title: L10n.t("今天", "Today"), value: money.string(cost), rows: rows))
+    }
+
+    @MainActor
+    private static func requests(_ p: PeriodUsage) -> Stat {
+        let average = p.requests > 0 ? [Tip.Row(L10n.t("平均每次", "Average"), "\(Fmt.magnitude(p.tokens.total / Int64(p.requests))) tokens")] : []
+        return Stat(label: L10n.t("请求", "Requests"), value: L10n.t("\(Fmt.grouped(p.requests)) 次", Fmt.grouped(p.requests)),
+                    tip: Tip(title: L10n.t("请求", "Requests"), value: L10n.t("\(Fmt.grouped(p.requests)) 次", Fmt.grouped(p.requests)), rows: average))
+    }
+
+    /// 四类 token 各多少、各花了多少钱。细条按金额分：缓存命中的数量占九成多，按数量画别的都看不见
+    @MainActor
+    private static func tokens(_ p: PeriodUsage, money: MoneyFormat) -> Stat {
+        let costs = p.categories
+        let kinds: [(String, Color, Int64, Double)] = [
+            (L10n.t("缓存命中", "Cache read"), Palette.cacheRead, p.tokens.cacheRead, costs.cacheRead),
+            (L10n.t("缓存创建", "Cache write"), Palette.cacheWrite, p.tokens.cacheWrite, costs.cacheWrite),
+            (L10n.t("输出", "Output"), Palette.output, p.tokens.output, costs.output),
+            (L10n.t("新增输入", "Input"), Palette.input, p.tokens.input, costs.input),
+        ]
+        return Stat(label: "Tokens", value: Fmt.magnitude(p.tokens.total), tip: Tip(
+            title: "Tokens", value: Fmt.magnitude(p.tokens.total),
+            parts: kinds.map { .init(amount: $0.3, color: $0.1) },
+            rows: kinds.map { .init($0.0, money.whole($0.3), aside: Fmt.magnitude($0.2), dot: $0.1) },
+            note: L10n.t("细条按金额分。输出包含思考", "The bar is split by cost. Output includes thinking")
+        ))
+    }
+
+    @MainActor
+    private static func cache(_ p: PeriodUsage, money: MoneyFormat) -> Stat {
+        let rate = Fmt.percent(p.tokens.cacheHitRate, digits: 1)
+        return Stat(label: L10n.t("缓存命中率", "Cache hit rate"), value: rate, tip: Tip(
+            title: L10n.t("缓存命中率", "Cache hit rate"), value: rate,
+            rows: [
+                .init(L10n.t("从缓存读出", "Read from cache"), Fmt.magnitude(p.tokens.cacheRead)),
+                .init(L10n.t("全部输入", "All input"), Fmt.magnitude(p.tokens.prompt)),
+                .init(L10n.t("省下", "Saved"), money.whole(p.categories.savings), separated: true),
+            ],
+            note: L10n.t("省下的是和按原价输入相比的差额", "Compared with paying the full input price")
+        ))
     }
 }
 
@@ -901,37 +693,33 @@ private struct SpendSummary: View {
     }
 }
 
-/// 一项统计：标签 + 三个周期叠在一起的数值
-private struct SpanStat: View {
+/// 三项统计并排，每项上面是名称、下面是数值；细节都在各自的说明里
+private struct SpanStats: View {
     let prefs: Preferences
-    let label: String
-    let values: [CostSpan: String]
-    var help: [CostSpan: String] = [:]
+    let figures: [CostSpan: SpanFigures]
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(Palette.tertiary)
-            SpanLayers(prefs: prefs) { s in
-                if let value = values[s] { Text(value) }
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(0..<3, id: \.self) { i in
+                SpanLayers(prefs: prefs) { s in
+                    if let stat = figures[s]?.stats[safe: i] {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(stat.label)
+                                .font(.caption)
+                                .foregroundStyle(Palette.tertiary)
+                            Text(stat.value)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Palette.text)
+                                .monospacedDigit()
+                        }
+                        .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .tip("spend.stat.\(i)") { figures[prefs.costSpan]?.stats[safe: i]?.tip }
             }
-            .font(.rowValue)
-            .foregroundStyle(Palette.text)
-            .monospacedDigit()
         }
-        .contentShape(Rectangle())
-        .tip("spend.stat.\(label)") { help[prefs.costSpan].map { Tip($0) } }
-    }
-}
-
-/// 缓存命中率的进度条，跟着选中的周期
-private struct SpanBar: View {
-    let prefs: Preferences
-    let fractions: [CostSpan: Double]
-
-    var body: some View {
-        ThinBar(fraction: fractions[prefs.costSpan] ?? 0, color: Color.white.opacity(0.42), delay: 0.14)
     }
 }
 
@@ -950,9 +738,10 @@ private struct ModelLists: View {
             ForEach(CostSpan.allCases) { span in
                 let shown = span == selection
                 Group {
-                    if let p = snapshot.period(span), !p.models.isEmpty {
+                    // 几乎都是同一个模型时，它的金额就是上面的总额，不再列一遍；零头在金额的说明里
+                    if let p = snapshot.period(span), let top = p.models.first, top.cost < p.cost * 0.995 {
                         ModelList(span: span, models: p.models, total: p.cost, money: money)
-                            .padding(.top, 12)
+                            .padding(.top, 14)
                     } else {
                         Color.clear.frame(height: 0)
                     }
@@ -971,13 +760,15 @@ private struct ModelLists: View {
     }
 }
 
-/// 本期消耗的总额、预计与日均，右边是最近 14 天的柱状图
+/// 本期消耗的总额，下面一行是第几天和预计，右边是最近 14 天的柱状图
 private struct CycleHeader: View {
     let snapshot: UsageSnapshot
     @Bindable var prefs: Preferences
     let now: Date
 
     @State private var hoveredDay: Int?
+
+    private static let barsSize = CGSize(width: 116, height: 34)
 
     var body: some View {
         let money = prefs.money
@@ -989,24 +780,18 @@ private struct CycleHeader: View {
 
         HStack(alignment: .bottom, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                // 按基线对齐：某个周期的金额缩小了，也和其它周期站在同一条基线上，下面的日均行不跟着动
+                // 按基线对齐：某个周期的金额缩小了，也和其它周期站在同一条基线上，下面那一行不跟着动
                 // 说明挂在每个周期自己那一层上：指着的就是看得见的那串字，隐藏的几层不接收悬停
                 SpanLayers(prefs: prefs, alignment: .leadingFirstTextBaseline) { s in
                     if let p = snapshot.period(s) {
-                        total(p, math: math)
+                        total(p, money: money)
                             .tip("spend.total.\(s.rawValue)") { totalTip(p, span: s, math: math) }
                     }
                 }
-                ZStack(alignment: .leading) {
-                    SpanLayers(prefs: prefs) { s in
-                        if let p = snapshot.period(s) {
-                            summary(p, span: s, math: math)
-                                .tip("spend.pace.\(s.rawValue)") { paceTip(p, span: s, math: math) }
-                        }
-                    }
-                    .opacity(hoveredDay == nil ? 1 : 0)
-                    if let i = hoveredDay, let day = recent[safe: i] {
-                        Text(L10n.t("\(CycleSection.dayWithWeekday(day.date)) · \(money.string(day.cost)) · \(Fmt.grouped(day.requests)) 次", "\(CycleSection.dayWithWeekday(day.date)) · \(money.string(day.cost)) · \(Fmt.grouped(day.requests))"))
+                SpanLayers(prefs: prefs) { s in
+                    if let p = snapshot.period(s) {
+                        Text(caption(p, span: s, math: math))
+                            .tip("spend.pace.\(s.rawValue)") { paceTip(p, span: s, math: math) }
                     }
                 }
                 .font(.caption)
@@ -1015,28 +800,33 @@ private struct CycleHeader: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 8)
-            // 指着柱子时左边第二行换成那一天的花费，不另外浮起说明
-            MiniBars(values: recent.map(\.cost), highlightIndex: recent.count - 1, periodStart: periodStart, hovered: $hoveredDay)
-                .frame(width: 104, height: 30)
-                .padding(.bottom, 3)
+            let size = Self.barsSize
+            MiniBars(values: recent.map(\.cost), highlightIndex: recent.count - 1, periodStart: periodStart, hovered: hoveredDay)
+                .frame(width: size.width, height: size.height)
+                .onPointer { point in
+                    let i = point.flatMap { MiniBars.index(at: $0.x, width: size.width, count: recent.count) }
+                    if hoveredDay != i { hoveredDay = i }
+                }
+                .tip("spend.days", at: hoveredDay.map { MiniBars.region($0, width: size.width, height: size.height, count: recent.count) }) {
+                    hoveredDay.flatMap { recent[safe: $0] }.map { day in
+                        Tip(title: CycleSection.dayWithWeekday(day.date), value: money.string(day.cost), rows: [
+                            .init(L10n.t("请求", "Requests"), L10n.t("\(Fmt.grouped(day.requests)) 次", Fmt.grouped(day.requests))),
+                            .init("Tokens", Fmt.magnitude(day.tokens.total)),
+                        ])
+                    }
+                }
+                .onDisappear { hoveredDay = nil }
+                .padding(.bottom, 2)
+                .accessibilityElement()
+                .accessibilityLabel(L10n.t("最近 14 天的花费", "Spend over the last 14 days"))
         }
     }
 
-    /// 总额和预计排成一行文字：放不下时两者一起等比缩小，不会把整块内容撑宽
-    private func total(_ p: PeriodUsage, math: SpendMath) -> some View {
-        let money = math.money
-        let amount = Text(money.string(p.cost))
+    private func total(_ p: PeriodUsage, money: MoneyFormat) -> some View {
+        Text(money.string(p.cost))
             .font(.system(size: 26, weight: .semibold))
             .tracking(-0.4)
             .foregroundStyle(Palette.text)
-        var line = amount
-        if let projected = math.projectedText(p) {
-            let suffix = Text("  " + L10n.t("预计 \(projected)", "→ \(projected)"))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Palette.tertiary)
-            line = Text("\(amount)\(suffix)")
-        }
-        return line
             .monospacedDigit()
             .lineLimit(1)
             .minimumScaleFactor(0.5)
@@ -1048,49 +838,50 @@ private struct CycleHeader: View {
             }
     }
 
-    /// 多天的周期：第几天，和额度用满还剩多少（预计 − 已花，两个数对得上）；没有额度读数时写日均。
-    /// 今天：照今天的速度每周额度会用完时，写上什么时候用完
-    @ViewBuilder
-    private func summary(_ p: PeriodUsage, span: CostSpan, math: SpendMath) -> some View {
-        if span == .day {
-            let today = L10n.t("当天", "Today")
-            if let runsOut = math.projection(p)?.runsOut {
-                Text([today, SpendMath.runsOutNote(runsOut, now: now)].joined(separator: " · "))
-            } else {
-                Text(today)
-            }
-        } else {
-            let day = L10n.t("第 \(p.dayIndex) / \(p.dayCount) 天", "Day \(p.dayIndex) of \(p.dayCount)")
-            Text([day, math.remainingNote(p)].joined(separator: " · "))
+    /// 多天的周期：第几天，和额度用满时一共多少；没有额度读数时写日均。
+    /// 今天：照今天的速度一共多少；每周额度会用完时换成什么时候用完
+    private func caption(_ p: PeriodUsage, span: CostSpan, math: SpendMath) -> String {
+        let projected = math.projectedText(p).map { L10n.t("预计 \($0)", "est. \($0)") }
+        guard span != .day else {
+            if let runsOut = math.projection(p)?.runsOut { return SpendMath.runsOutNote(runsOut, now: now) }
+            return projected ?? L10n.t("今天还没有消耗", "Nothing spent today")
         }
+        let day = L10n.t("第 \(p.dayIndex) / \(p.dayCount) 天", "Day \(p.dayIndex) of \(p.dayCount)")
+        return [day, projected ?? math.remainingNote(p)].joined(separator: " · ")
     }
 
-    /// 金额的说明。简洁时下面没有 Token 构成、缓存和各模型，一起写在这里；最后是预计的意思
+    /// 金额的说明：预计和还剩，各模型花了多少，最后是起止时刻。简洁时下面没有统计行，一起写在这里
     private func totalTip(_ p: PeriodUsage, span: CostSpan, math: SpendMath) -> Tip {
         let money = math.money
         var rows: [Tip.Row] = []
+        if let projected = math.projectedText(p) {
+            rows.append(.init(L10n.t("预计", "Estimate"), projected))
+            if span != .day { rows.append(math.remainingRow(p)) }
+        }
         if prefs.spendDisplay == .compact {
-            rows.append(.init(L10n.t("总 Tokens", "Tokens"), Fmt.magnitude(p.tokens.total)))
-            rows.append(.init(L10n.t("请求", "Requests"), L10n.t("\(Fmt.grouped(p.requests)) 次", Fmt.grouped(p.requests))))
             // 今天的金额就是上面的大数字
             if span != .day {
-                rows.append(.init(L10n.t("今日", "Today"), money.whole(snapshot.today?.cost ?? 0)))
+                rows.append(.init(L10n.t("今日", "Today"), money.whole(snapshot.today?.cost ?? 0), separated: !rows.isEmpty))
             }
-            let saved = L10n.t("省 \(money.compact(p.categories.savings))", "saved \(money.compact(p.categories.savings))")
-            rows.append(.init(L10n.t("缓存命中率", "Cache hit rate"), "\(Fmt.percent(p.tokens.cacheHitRate, digits: 1)) · \(saved)"))
-            for (i, line) in ModelList.lines(p.models, total: p.cost, money: money).enumerated() {
-                rows.append(.init(line.name, "\(line.share) · \(line.amount)", separated: i == 0))
-            }
+            rows.append(.init("Tokens", Fmt.magnitude(p.tokens.total), separated: span == .day && !rows.isEmpty))
+            rows.append(.init(L10n.t("缓存命中率", "Cache hit rate"), Fmt.percent(p.tokens.cacheHitRate, digits: 1)))
         }
-        let currency = L10n.t("点击金额切换货币", "Click the amount to change currency")
-        return Tip(rows: rows, note: [math.meaning(p, span: span), currency].compactMap { $0 }.joined(separator: "\n"))
+        // 「每日」的统计行里已经有请求次数
+        if prefs.spendDisplay == .compact || span != .day {
+            rows.append(.init(L10n.t("请求", "Requests"), L10n.t("\(Fmt.grouped(p.requests)) 次", Fmt.grouped(p.requests)),
+                              separated: prefs.spendDisplay == .detailed && !rows.isEmpty))
+        }
+        for (i, line) in ModelList.lines(p.models, total: p.cost, money: money).enumerated() {
+            rows.append(.init(line.name, line.amount, aside: line.share, separated: i == 0 && p.models.count > 1))
+        }
+        let range = UsageCalculator.periodRange(start: p.start, end: p.end, calendar: .current, locale: Localization.shared.locale)
+        return Tip(title: span.title, value: money.string(p.cost), rows: rows,
+                   note: [range, L10n.t("点击金额切换货币", "Click the amount to change currency")].joined(separator: "\n"))
     }
 
     /// 第二行的说明：还剩多少就是预计减去已花，额度用满的金额是怎么折算出来的
     private func paceTip(_ p: PeriodUsage, span: CostSpan, math: SpendMath) -> Tip? {
         if span == .day {
-            // 今天这一行只在额度会用完时多写一句
-            guard math.projection(p)?.runsOut != nil else { return nil }
             return math.dayHelp(p).map { Tip($0) }
         }
         guard let projected = math.projectedText(p), let a = snapshot.weeklyAllowance else {
@@ -1099,9 +890,10 @@ private struct CycleHeader: View {
         let rows: [Tip.Row] = [
             .init(L10n.t("预计", "Estimate"), projected),
             .init(L10n.t("已花", "Spent"), math.money.string(p.cost)),
-            .init(L10n.t("还剩", "Left"), math.exactRemaining(p) ?? L10n.t("额度已用满", "Limit used up")),
+            .init(L10n.t("还剩", "Left"), math.exactRemaining(p) ?? L10n.t("额度已用满", "Limit used up"), separated: true),
         ]
-        return Tip(rows: rows, note: math.allowanceBasis(a))
+        let note = [math.meaning(p, span: span), math.allowanceBasis(a)].compactMap { $0 }.joined(separator: "\n")
+        return Tip(title: L10n.t("预计是怎么来的", "About the estimate"), rows: rows, note: note)
     }
 }
 
@@ -1197,7 +989,7 @@ private struct SpendMath {
         }
         return span == .week
             ? L10n.t("预计 \(projected)：本周额度用满（100%）时本机一共花多少，不管用得快慢", "\(projected) is what this Mac spends with this week's limit fully used, however fast you go")
-            : L10n.t("预计 \(projected)：已经花的 \(money.string(p.cost))，加上之后每周都用满（每周约 \(full)，跨出这个周期的那一周按时间折算）", "\(projected): \(money.string(p.cost)) spent, plus every week after this used in full (about \(full) a week, prorated where a week runs past the period)")
+            : L10n.t("还剩的按之后每周都用满算，每周约 \(full)", "What's left assumes every week after this is used in full, about \(full) a week")
     }
 
     /// 本周有不占这个账号额度的消耗（官方中途重置之前的、本机用别的账号的）时，预计拆成这部分和额度用满的两份。
@@ -1303,58 +1095,6 @@ private struct SpendMath {
         }
         let day = CycleSection.day(date)
         return L10n.t("\(day)用完", "runs out \(day)")
-    }
-}
-
-/// 一类 token：上面是类别，下面是数量；指针停在上面时换成折算的金额
-private struct TokenColumn: View {
-    struct Figure: Equatable {
-        var tokens: Int64
-        var cost: Double
-        /// 数量，例如「2.6 万」「227.6k」
-        var amount: String
-        /// 折算的金额
-        var money: String
-    }
-
-    let prefs: Preferences
-    let label: String
-    let color: Color
-    let figures: [CostSpan: Figure]
-    /// 这一类是什么、怎么计费
-    let note: String
-
-    @State private var hovering = false
-
-    var body: some View {
-        let selection = prefs.costSpan
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Circle().fill(color).frame(width: 5, height: 5)
-                Text(label)
-            }
-            .font(.caption)
-            .foregroundStyle(Palette.tertiary)
-            SpanLayers(prefs: prefs, transition: .opacity) { s in
-                if let figure = figures[s] {
-                    let money = hovering && s == selection
-                    Text(money ? figure.money : figure.amount)
-                        .lineLimit(1)
-                        // 只有换成金额时才可能放不下；平时不缩放，省去按各种字号反复测量
-                        .minimumScaleFactor(money ? 0.8 : 1)
-                }
-            }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Palette.text)
-            .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onHover { h in withAnimation(.quiet) { hovering = h } }
-        // 指着时这一列已经换成折算的金额，说明里只写准确的 token 数和怎么计费
-        .tip("spend.token.\(label)") {
-            figures[prefs.costSpan].map { Tip(title: label, rows: [.init("Tokens", Fmt.grouped($0.tokens))], note: note) }
-        }
     }
 }
 

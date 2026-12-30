@@ -37,7 +37,7 @@ plus what your Claude Code sessions would cost at API prices. Native, private, a
 <td width="50%" valign="top">
 
 **Only what you want to see**<br>
-The menu bar shows the 5-hour limit by default. Add the week, Fable, or cost, and each value gets its own compact column with a small label, colored by how full it is. Each section of the panel can be Detailed, Simple, or Hidden, and a click on its title folds it away. Simple and folded sections keep the details a short hover away.
+The menu bar shows the 5-hour limit by default. Add the week, Fable, or cost, and each value gets its own compact column with a small label. It stays black or white like the rest of the menu bar, and takes on color only when a limit needs attention. Each section of the panel can be Detailed, Simple, or Hidden, and a click on its title folds it away. The details are a short hover away.
 
 </td>
 </tr>
@@ -45,13 +45,13 @@ The menu bar shows the 5-hour limit by default. Add the week, Fable, or cost, an
 <td valign="top">
 
 **See a limit coming**<br>
-A safe line on the 5-hour and weekly bars shows how much can be used by now and still last until the reset. The 5-hour line follows the clock; the weekly line adds a seventh each day. Usage past it turns red, and pointing at a bar shows the line and what is left.
+Each limit is a trend under a dashed safe line: stay below it and the limit lasts until the reset. The color follows how close you were at each moment, green with room to spare, amber near the line, orange past it. Dots carry on at your recent pace and show when the limit would run out. Point anywhere for that moment's numbers.
 
 </td>
 <td valign="top">
 
 **Clawd keeps watch**<br>
-Clawd holds the exit shield in its own pixel style and color, and the shield turns red when the exit is not safe. It blinks, looks around, and hops, with moves taken from Claude Code.
+When the exit is not safe, Clawd raises a red shield in its own pixel style; when it is, nothing gets in the way. It blinks, looks around, and hops, with moves taken from Claude Code.
 
 </td>
 </tr>
@@ -101,7 +101,7 @@ Renews the Claude Code login the way Claude Code does, with the same locks, so t
 <tr>
 <td align="center" valign="top">
 <img src="docs/images/en/panel-simple.png" alt="A simple panel"><br>
-<sub><b>Simple</b> · one line per limit, output speed folded to a summary</sub>
+<sub><b>Simple</b> · just the trends, output speed folded to a summary</sub>
 </td>
 <td align="center" valign="top">
 <img src="docs/images/en/settings-menubar.png" alt="Settings, Menu Bar"><br>

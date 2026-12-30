@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UsageCore
 
 /// App 图标（1024 画布，遵循 macOS 图标网格：824 主体 + 100 边距）：深色底 + 微微倾斜的 Clawd。
 struct AppIconView: View {
@@ -41,53 +42,52 @@ enum AssetExporter {
         let one = [Value(label: "5小时", text: "71%", fraction: 0.71)]
         let several = [
             Value(label: "5小时", text: "4%", fraction: 0.04),
-            Value(label: "本周", text: "98%", fraction: 0.98),
+            Value(label: "本周", text: "98%", fraction: 0.98, tone: .critical),
             Value(label: "Fable", text: "0%", fraction: 0),
             Value(label: "今日", text: "$776", fraction: nil),
         ]
         let english = [
             Value(label: "5H", text: "4%", fraction: 0.04),
-            Value(label: "WEEK", text: "98%", fraction: 0.98),
+            Value(label: "WEEK", text: "98%", fraction: 0.98, tone: .critical),
             Value(label: "FABLE", text: "0%", fraction: 0),
         ]
         typealias Input = StatusIconRenderer.Input
         let holding = MascotFrame(pose: .front(arms: .oneUp))
-        func shield(_ name: String, safe: Bool = false, severe: Bool = false, loading: Bool = false, dark: Bool) -> (String, Input) {
-            (name, Input(
-                icon: .mascot, style: .iconPercent, values: one, primary: 0.71, secondary: 0.65, fraction: 0.71, frame: holding,
-                showsSafety: true, exitSafe: safe, ipv6Direct: severe, shieldLoading: loading, shieldPhase: .pi / 3, onDarkMenuBar: dark
-            ))
+        let full = StatusIconRenderer.Gauge(fraction: 0.71)
+        let half = StatusIconRenderer.Gauge(fraction: 0.65)
+        /// 单个数值的一档颜色，深色、浅色菜单栏各一张
+        func single(_ name: String, _ text: String = "71%", tone: UsageTone = .calm, exit: StatusIconRenderer.ExitAlert? = nil, frame: MascotFrame = .rest) -> [(String, Input)] {
+            [true, false].map { dark in
+                ("menubar-\(name)\(dark ? "-dark" : "")", Input(
+                    icon: .mascot, style: .iconPercent, values: [Value(label: "本周", text: text, fraction: 0.71, tone: tone)],
+                    primary: full, secondary: half, tone: tone, frame: frame, exit: exit, onDarkMenuBar: dark
+                ))
+            }
         }
-        let previews: [(String, Input)] = [
-            ("menubar-mascot", Input(icon: .mascot, style: .iconPercent, values: one, primary: 0.71, secondary: 0.65, fraction: 0.71)),
-            ("menubar-mascot-armsup", Input(icon: .mascot, style: .iconPercent, values: one, primary: 0.71, secondary: 0.65, fraction: 0.71, frame: MascotFrame(pose: .armsUp))),
-            ("menubar-logo", Input(icon: .logo, style: .iconPercent, values: one, primary: 0.71, secondary: 0.65, fraction: 0.71)),
-            ("menubar-logo-shield", Input(icon: .logo, style: .iconPercent, values: one, primary: 0.71, secondary: 0.65, fraction: 0.71, showsSafety: true, exitSafe: true)),
-            ("menubar-ring", Input(icon: .mascot, style: .ringPercent, values: one, primary: 0.71, secondary: 0.65, fraction: 0.71)),
-            ("menubar-bars-warning", Input(icon: .mascot, style: .dualBars, values: [], primary: 0.86, secondary: 0.65, fraction: 0.86)),
-            shield("menubar-shield-safe", safe: true, dark: false),
-            shield("menubar-shield-safe-dark", safe: true, dark: true),
-            shield("menubar-shield-risk-dark", dark: true),
-            shield("menubar-shield-severe-dark", severe: true, dark: true),
-            shield("menubar-shield-loading-dark", loading: true, dark: true),
-            ("menubar-shield-no-usage-dark", Input(icon: .mascot, style: .icon, values: [], primary: 0, secondary: 0, fraction: nil, frame: holding, showsSafety: true, exitSafe: true)),
-            ("menubar-stacked", Input(icon: .mascot, style: .iconPercent, values: several, primary: 0.04, secondary: 0.98, fraction: 0.98, frame: holding, showsSafety: true, exitSafe: true, onDarkMenuBar: false)),
-            ("menubar-stacked-dark", Input(icon: .mascot, style: .iconPercent, values: several, primary: 0.04, secondary: 0.98, fraction: 0.98, frame: holding, showsSafety: true, exitSafe: true, onDarkMenuBar: true)),
-            ("menubar-stacked-en-dark", Input(icon: .logo, style: .iconPercent, values: english, primary: 0.04, secondary: 0.98, fraction: 0.98, onDarkMenuBar: true)),
-        ]
+        let previews: [(String, Input)] = single("mascot") + single("mascot-armsup", frame: MascotFrame(pose: .armsUp))
+            + single("near", tone: .near) + single("over", tone: .over) + single("critical", "96%", tone: .critical)
+            + single("exit-risk", exit: .risk, frame: holding) + single("exit-severe", exit: .severe, frame: holding) + [
+                ("menubar-logo", Input(icon: .logo, style: .iconPercent, values: one, primary: full, secondary: half, onDarkMenuBar: false)),
+                ("menubar-logo-exit-risk-dark", Input(icon: .logo, style: .iconPercent, values: one, primary: full, secondary: half, exit: .risk)),
+                ("menubar-ring-dark", Input(icon: .mascot, style: .ringPercent, values: one, primary: full, secondary: half)),
+                ("menubar-bars-warning-dark", Input(icon: .mascot, style: .dualBars, values: [], primary: .init(fraction: 0.86, tone: .near), secondary: half, tone: .near)),
+                ("menubar-stacked", Input(icon: .mascot, style: .iconPercent, values: several, primary: full, secondary: half, tone: .critical, onDarkMenuBar: false)),
+                ("menubar-stacked-dark", Input(icon: .mascot, style: .iconPercent, values: several, primary: full, secondary: half, tone: .critical)),
+                ("menubar-stacked-en-dark", Input(icon: .logo, style: .iconPercent, values: english, primary: full, secondary: half, tone: .critical)),
+            ]
         for (name, input) in previews {
             let image = StatusIconRenderer.image(input)
             write(snapshot([[image]], gap: 0, dark: name.hasSuffix("-dark")), to: dir.appendingPathComponent("\(name).png"))
         }
 
-        // 官方动画逐帧：每段一行，Clawd 拿着安全盾牌
-        let base = Input(icon: .mascot, style: .icon, values: [], primary: 0, secondary: 0, fraction: 0.3, showsSafety: true, exitSafe: true)
-        var sequences: [[MascotFrame]] = [[holding] + MascotAnimation.blink(holding)]
+        // 官方动画逐帧：每段一行
+        let base = Input(icon: .mascot, style: .icon, values: [], primary: full, secondary: half)
+        var sequences: [[MascotFrame]] = [[.rest] + MascotAnimation.blink(.rest)]
         sequences += MascotAnimation.allCases.map(\.frames)
         let rows: [[NSImage]] = sequences.map { frames in
             frames.map { frame -> NSImage in
                 var input = base
-                input.frame = frame == .rest ? holding : frame
+                input.frame = frame
                 return StatusIconRenderer.image(input)
             }
         }

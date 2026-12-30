@@ -25,12 +25,12 @@ final class MenuBarController: NSObject {
     private var iconInput: StatusIconRenderer.Input?
     private let animator = MascotAnimator.shared
     private var lastPulse = 0
-    private var shieldTicker: Timer?
-    private var shieldPhase: CGFloat = 0
     /// 菜单栏显示速度时，近 5 分钟的窗口随时间往前走，要定时看一眼数字变没变
     private var speedTicker: Timer?
     private var shownSpeed: String?
     private var occlusionObserver: NSObjectProtocol?
+    /// 换了壁纸、切了空间或深浅模式时，系统会改菜单栏的深浅
+    private var appearanceObserver: NSKeyValueObservation?
 
     var isOpen: Bool { presentation.isVisible }
 
@@ -61,6 +61,14 @@ final class MenuBarController: NSObject {
             forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateVisibility() }
+        }
+        // 上了色的图标不会自己跟着变，菜单栏深浅一变就重画。画的时候系统不会再改它，不会来回触发
+        appearanceObserver = button.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let input = self.iconInput, input.onDarkMenuBar != self.menuBarIsDark else { return }
+                let dark = self.menuBarIsDark
+                self.redraw { $0.onDarkMenuBar = dark }
+            }
         }
         renderIcon()
     }
@@ -147,23 +155,17 @@ final class MenuBarController: NSObject {
         let money = prefs.money
         let items = prefs.orderedMenuBarItems
         let values = items.map { store.menuBarValue($0, money: money) ?? .init(label: $0.shortLabel, text: "–", fraction: nil) }
-        let shownLimits = values.compactMap(\.fraction)
-        let worst = max(five?.fraction ?? 0, week?.fraction ?? 0)
-        // 图标颜色跟着显示出来的限额里最满的一个；只显示费用时看 5 小时和本周
-        let fraction: Double? = shownLimits.max() ?? ((five == nil && week == nil) ? nil : worst)
-        let primary = shownLimits.first ?? five?.fraction ?? 0
-        let network = NetworkPlace.shared
-        let shield = network.menuShield
-        let known = shield != .none
+        let shownLimits = values.filter { $0.fraction != nil }
+        func gauge(_ row: LimitRow?) -> StatusIconRenderer.Gauge { .init(fraction: row?.fraction ?? 0, tone: row?.tone() ?? .calm) }
+        // 图标的颜色跟着显示出来的限额里最要紧的一个；只显示费用时看 5 小时和本周
+        let tone = shownLimits.map(\.tone).max() ?? max(gauge(five).tone, gauge(week).tone)
+        let primary = shownLimits.first.map { StatusIconRenderer.Gauge(fraction: $0.fraction ?? 0, tone: $0.tone) } ?? gauge(five)
+        let shield = NetworkPlace.shared.menuShield
         let input = StatusIconRenderer.Input(
             icon: prefs.menuBarIcon, style: prefs.menuBarStyle, values: values,
-            primary: primary, secondary: week?.fraction ?? 0, fraction: fraction,
+            primary: primary, secondary: gauge(week), tone: tone,
             frame: animator.frame,
-            showsSafety: (prefs.showExitSafety && known) || shield == .severe,
-            exitSafe: shield == .safe,
-            ipv6Direct: shield == .severe,
-            shieldLoading: shield == .loading,
-            shieldPhase: shieldPhase,
+            exit: .init(shield, enabled: prefs.showExitSafety),
             onDarkMenuBar: menuBarIsDark
         )
         iconInput = input
@@ -185,14 +187,8 @@ final class MenuBarController: NSObject {
                 : L10n.t("出口不安全", "Exit is not safe"))
         }
         statusItem.button?.toolTip = tip.isEmpty ? "Claude Usage Monitor" : tip.joined(separator: " · ")
-        updateShieldMotion(loading: shield == .loading && prefs.showExitSafety)
-        // 显示盾牌时，Clawd 跟着出口状态：确认中一直张望，不安全时只做警惕的动作
-        let mood: MascotAnimator.Mood = switch (input.showsSafety, shield) {
-        case (true, .loading): .checking
-        case (true, .risk), (true, .severe): .wary
-        default: .calm
-        }
-        animator.configure(enabled: prefs.menuBarAnimation && input.showsMascot, holdsShield: input.shieldInHand, mood: mood)
+        // 出口有危险时 Clawd 举着盾牌，只做警惕的动作
+        animator.configure(enabled: prefs.menuBarAnimation && input.showsMascot, holdsShield: input.shieldInHand, wary: input.exit != nil)
         let showsSpeed = items.contains(.speed) && (prefs.menuBarStyle == .iconPercent || prefs.menuBarStyle == .ringPercent)
         shownSpeed = showsSpeed ? values[items.firstIndex(of: .speed) ?? 0].text : nil
         updateSpeedTicker(showsSpeed)
@@ -224,29 +220,6 @@ final class MenuBarController: NSObject {
         change(&input)
         iconInput = input
         statusItem.button?.image = StatusIconRenderer.image(input)
-    }
-
-    /// 只有安全出口重新确认时才转。大约 1.1 秒一圈，确认结束就停。
-    private func updateShieldMotion(loading: Bool) {
-        if loading {
-            guard shieldTicker == nil else { return }
-            let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.shieldPhase += .pi * 2 / 34
-                    if self.shieldPhase > .pi * 2 { self.shieldPhase -= .pi * 2 }
-                    let phase = self.shieldPhase
-                    self.redraw { $0.shieldPhase = phase }
-                }
-            }
-            timer.tolerance = 1.0 / 120
-            RunLoop.main.add(timer, forMode: .common)
-            shieldTicker = timer
-        } else if shieldTicker != nil {
-            shieldTicker?.invalidate()
-            shieldTicker = nil
-            shieldPhase = 0
-        }
     }
 
     private var menuBarIsDark: Bool {

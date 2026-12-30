@@ -727,11 +727,6 @@ private func switchedSnapshot(_ reading: WeeklyReading?, away: [DateInterval], e
     #expect(ExitSignals.apply(current: unitedExit, found: nil, replacing: false) == unitedExit)
     #expect(ExitSignals.apply(current: unitedExit, found: nil, replacing: true) == ExitSignals.HeldExit(place: nil, failed: true))
     #expect(ExitSignals.apply(current: unitedExit, found: v6, replacing: true).place == v6)
-    #expect(UsageTone.tone(for: 0.1) == .calm)
-    #expect(UsageTone.tone(for: 0.4) == .steady)
-    #expect(UsageTone.tone(for: 0.6) == .warm)
-    #expect(UsageTone.tone(for: 0.8) == .high)
-    #expect(UsageTone.tone(for: 0.97) == .critical)
 }
 
 @Test func parsesOutboundProxy() {

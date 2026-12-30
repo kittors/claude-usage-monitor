@@ -236,6 +236,7 @@ struct AccountMemory: Codable, Equatable {
     var weeklyResetAt: Date?
     var allowanceBasis: AllowanceBasis?
     var midweekReset: MidweekReset?
+    var limitHistory: LimitHistory?
     /// 收起来的时间
     var savedAt: Date
 
@@ -251,7 +252,7 @@ final class Preferences {
 
     @ObservationIgnored private let defaults = UserDefaults.standard
 
-    /// 下面按账号记的几项（套餐、扣费日、重置时刻、额度比例、中途重置）属于哪个 Claude 账号（uuid）。还没认出过账号时为 nil
+    /// 下面按账号记的几项（套餐、扣费日、重置时刻、额度比例、中途重置、限额读数）属于哪个 Claude 账号（uuid）。还没认出过账号时为 nil
     private(set) var account: String? { didSet { save(account, "account") } }
     /// 本机这几天先后登录过哪些账号：每一段从 `since` 起到下一段开始为止。换过账号才有，只留最近 8 天
     private(set) var accountSpans: [AccountSpan] {
@@ -354,7 +355,7 @@ final class Preferences {
     var showsResetCountdown: Bool { didSet { save(showsResetCountdown, "showsResetCountdown") } }
     /// 面板里的用量限额。默认详细
     var limitsDisplay: PanelDetail { didSet { save(limitsDisplay.rawValue, "limitsDisplay") } }
-    /// 面板里的输出速度。默认简洁，详细（画出每一次回复）要在设置里打开
+    /// 面板里的输出速度。默认简洁，详细（加上并发）要在设置里打开
     var speedDisplay: PanelDetail { didSet { save(speedDisplay.rawValue, "speedDisplay") } }
     /// 面板里的本期消耗。默认详细
     var spendDisplay: PanelDetail { didSet { save(spendDisplay.rawValue, "spendDisplay") } }
@@ -374,6 +375,13 @@ final class Preferences {
     var midweekReset: MidweekReset? {
         didSet { save(midweekReset.flatMap { try? JSONEncoder().encode($0) }, "midweekReset") }
     }
+
+    /// 各限额在当前窗口里的官方读数，面板上的走势经过这些点
+    var limitHistory: LimitHistory {
+        didSet { save(try? JSONEncoder().encode(limitHistory), "limitHistory") }
+    }
+    /// 面板上画成大图的是哪个限额（`LimitRow.id`）。没点选过时是本周
+    var limitFocus: String? { didSet { save(limitFocus, "limitFocus") } }
 
     private init() {
         let d = UserDefaults.standard
@@ -440,6 +448,8 @@ final class Preferences {
         spendCollapsed = d.bool(forKey: "spendCollapsed")
         allowanceBasis = d.data(forKey: "allowanceBasis").flatMap { try? JSONDecoder().decode(AllowanceBasis.self, from: $0) }
         midweekReset = d.data(forKey: "midweekReset").flatMap { try? JSONDecoder().decode(MidweekReset.self, from: $0) }
+        limitHistory = d.data(forKey: "limitHistory").flatMap { try? JSONDecoder().decode(LimitHistory.self, from: $0) } ?? LimitHistory()
+        limitFocus = d.string(forKey: "limitFocus")
     }
 
     private func save(_ value: Any?, _ key: String) {
@@ -461,7 +471,8 @@ final class Preferences {
         others[previous] = AccountMemory(
             plan: plan?.rawValue, billingAnchorDay: billingDayChosen ? billingAnchorDay : nil,
             billingAnchorHour: billingAnchorHour, billingAnchorMinute: billingAnchorMinute, billingAnchorSecond: billingAnchorSecond,
-            weeklyResetAt: weeklyResetAt, allowanceBasis: allowanceBasis, midweekReset: midweekReset, savedAt: now
+            weeklyResetAt: weeklyResetAt, allowanceBasis: allowanceBasis, midweekReset: midweekReset,
+            limitHistory: limitHistory, savedAt: now
         )
         let next = others.removeValue(forKey: id)
         // 只留最近用过的几个账号
@@ -480,6 +491,7 @@ final class Preferences {
         weeklyResetAt = next?.weeklyResetAt
         allowanceBasis = next?.allowanceBasis
         midweekReset = next?.midweekReset
+        limitHistory = next?.limitHistory ?? LimitHistory()
         accountSpans = AccountSpan.switching(accountSpans, from: previous, to: id, at: now)
         return true
     }

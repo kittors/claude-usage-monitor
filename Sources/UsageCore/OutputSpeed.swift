@@ -234,19 +234,6 @@ public enum OutputSpeed {
         return points
     }
 
-    /// 纵轴上限：大多数点都放得下，偶尔一次特别快的贴在顶上，不把其他点压扁。取 50 的整数倍，至少 150
-    public static func ceiling(_ requests: [TimedRequest]) -> Double {
-        let rates = requests.map(\.rate).sorted()
-        guard !rates.isEmpty else { return 150 }
-        let high = rates[Int(Double(rates.count - 1) * 0.95)]
-        return max(150, (high * 1.15 / 50).rounded(.up) * 50)
-    }
-
-    /// 图上唯一一条参考线：不超过上限四分之三的整数
-    public static func gridline(below ceiling: Double) -> Double {
-        [50.0, 100, 200, 300, 500, 1000, 2000].last { $0 <= ceiling * 0.75 } ?? 50
-    }
-
     /// 第一个完成时刻晚于 t 的下标
     static func firstIndex(_ requests: [TimedRequest], endingAfter t: Double) -> Int {
         var lo = 0, hi = requests.count

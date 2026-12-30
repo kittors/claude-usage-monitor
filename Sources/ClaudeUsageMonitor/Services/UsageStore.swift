@@ -154,6 +154,7 @@ final class UsageStore {
         official.outboundProxy = OutboundProxy.parse(prefs.officialProxy)
         lastSeenSync = official.usage?.fetchedAt
         noteWeeklyReading()
+        noteLimits()
         updateSubscription()
         scheduleNextReset()
         NetworkPlace.shared.proxy = official.outboundProxy
@@ -351,6 +352,7 @@ final class UsageStore {
             lastSeenSync = fetched
             requestCost = nil
             noteWeeklyReading()
+            noteLimits()
         }
         if let plan = official.detectedPlan, plan != prefs.plan { prefs.plan = plan }
         // 记下每周限额的重置时刻，下次启动、还没同步完时周期也不会退回 0:00
@@ -395,6 +397,25 @@ final class UsageStore {
             prefs.midweekReset = reset
         }
         lastWeekly = (reading, end)
+    }
+
+    /// 把这次同步的各项百分比记进走势。这个窗口里以前存下的本周读数（中途重置前后、折算额度用的那次）一起补上
+    private func noteLimits(now: Date = Date()) {
+        guard let usage = official.usage else { return }
+        var history = prefs.limitHistory
+        history.prune(now: now)
+        for row in Self.rows(from: usage, now: now) {
+            guard let end = row.resetsAt, end > now else { continue }
+            history.note(row.id, LimitSample(at: usage.fetchedAt, percent: row.percent), resetsAt: end)
+            guard row.id == "week" else { continue }
+            var earlier: [WeeklyReading] = []
+            if let reset = prefs.midweekReset, reset.belongs(toWeekEnding: end) { earlier += [reset.before, reset.after] }
+            if let basis = prefs.allowanceBasis { earlier.append(WeeklyReading(utilization: basis.utilization, at: basis.at)) }
+            for reading in earlier where reading.at > end.addingTimeInterval(-LimitPace.weekWindow) && reading.at < usage.fetchedAt {
+                history.note(row.id, LimitSample(at: reading.at, percent: Int(reading.utilization)), resetsAt: end)
+            }
+        }
+        if history != prefs.limitHistory { prefs.limitHistory = history }
     }
 
     /// 本周的百分比够大、额度折算准了：记下来，之后某一周开头百分比还小时，预计先借用它。

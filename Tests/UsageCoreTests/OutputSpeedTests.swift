@@ -295,16 +295,6 @@ private func series(_ count: Int, gap: Double, duration: (Int) -> Double, output
     #expect(earlyTimes == [0, 30, 60])
 }
 
-@Test func ceilingKeepsMostPointsInside() {
-    #expect(OutputSpeed.ceiling([]) == 150)
-    let opus = series(20, gap: 1, duration: { _ in 10 }, output: { 600 + $0 * 20 })
-    #expect(OutputSpeed.ceiling(opus) == 150)
-    let haiku = series(20, gap: 1, duration: { _ in 10 }, output: { 2000 + $0 * 30 })
-    #expect(OutputSpeed.ceiling(haiku) == 300)
-    #expect(OutputSpeed.gridline(below: 150) == 100)
-    #expect(OutputSpeed.gridline(below: 300) == 200)
-}
-
 @Test func modelsAreSeparatedAndStalePendingDropped() {
     let now = 10_000.0
     let log = SpeedLog(

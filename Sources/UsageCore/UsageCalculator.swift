@@ -293,6 +293,22 @@ public struct PeriodUsage: Sendable, Equatable {
     }
 }
 
+/// 各个限额窗口里本机消耗的分布。没有对应的窗口时为 nil
+public struct LimitCurves: Sendable, Equatable {
+    public var fiveHour: SpendCurve?
+    public var week: SpendCurve?
+    /// 本周按模型的显示名分开，例如「Fable 5.2」
+    public var weekByModel: [String: SpendCurve] = [:]
+
+    public init() {}
+
+    /// 某个模型的周额度（例如 Fable）管着的那几个版本加起来
+    public func week(model name: String) -> SpendCurve? {
+        let own = weekByModel.filter { $0.key == name || $0.key.hasPrefix(name + " ") }.map(\.value)
+        return own.dropFirst().reduce(own.first) { sum, next in sum.map { $0 + next } }
+    }
+}
+
 /// 本机用量（Claude Code 会话日志按 API 价格折算）。限额百分比只来自官方接口，不在这里推算。
 public struct UsageSnapshot: Sendable, Equatable {
     public var generatedAt: Date
@@ -306,6 +322,8 @@ public struct UsageSnapshot: Sendable, Equatable {
     public var weeklyAllowance: WeeklyAllowance?
     /// 进行中的 5 小时窗口里的本机消耗。没有进行中的窗口时为 nil。
     public var fiveHourCost: Double?
+    /// 限额窗口里本机消耗的分布，画限额走势用：本周每小时一格，5 小时窗口每 5 分钟一格
+    public var curves = LimitCurves()
     /// 最近 30 天（含今天），按日期升序
     public var daily: [DayUsage]
     public var totalRecords: Int
@@ -358,6 +376,7 @@ public enum UsageCalculator {
                 let to = lowerBound(records, reset.timeIntervalSince1970)
                 return costs[from..<max(from, to)].reduce(0, +)
             },
+            curves: limitCurves(records: records, costs: costs, infos: infos, settings: settings, now: now),
             daily: dailyUsage(records: records, costs: costs, calendar: cal, now: now, days: 30),
             totalRecords: records.count,
             lifetimeCost: costs.reduce(0, +),
@@ -542,6 +561,40 @@ public enum UsageCalculator {
             cost: cost, tokens: tokens, requests: to - from,
             models: merged.values.sorted { $0.cost > $1.cost }, categories: categories
         )
+    }
+
+    // MARK: 限额窗口里的消耗分布
+
+    /// 本机登录别的账号时花的不占这个账号的额度，不算进来
+    static func limitCurves(records: [UsageRecord], costs: [Double], infos: [ModelInfo], settings: UsageSettings, now: Date) -> LimitCurves {
+        let away = settings.otherAccounts.map { ($0.start.timeIntervalSince1970, $0.end.timeIntervalSince1970) }
+        func curve(_ interval: DateInterval, step: TimeInterval, each: (Int, Int) -> Void = { _, _ in }) -> SpendCurve {
+            let start = interval.start.timeIntervalSince1970
+            let count = Int((interval.duration / step).rounded(.up))
+            var buckets = [Double](repeating: 0, count: count)
+            for i in lowerBound(records, start)..<max(lowerBound(records, start), lowerBound(records, interval.end.timeIntervalSince1970)) {
+                let t = records[i].time
+                if !away.isEmpty, away.contains(where: { t >= $0.0 && t < $0.1 }) { continue }
+                let bucket = min(count - 1, Int((t - start) / step))
+                buckets[bucket] += costs[i]
+                each(i, bucket)
+            }
+            return SpendCurve(start: interval.start, step: step, costs: buckets)
+        }
+        var curves = LimitCurves()
+        if let reset = settings.fiveHourReset {
+            curves.fiveHour = curve(DateInterval(start: reset.addingTimeInterval(-fiveHourWindow), end: reset), step: 300)
+        }
+        if let reset = settings.weeklyReset {
+            let week = weeklyInterval(now: now, reset: reset)
+            var byModel: [String: [Double]] = [:]
+            let all = curve(week, step: 3600) { i, bucket in
+                byModel[infos[Int(records[i].model)].displayName, default: [Double](repeating: 0, count: 168)][bucket] += costs[i]
+            }
+            curves.week = all
+            curves.weekByModel = byModel.mapValues { SpendCurve(start: week.start, step: 3600, costs: $0) }
+        }
+        return curves
     }
 
     // MARK: 每日趋势

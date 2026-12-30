@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-30
+
+### Added
+
+- Limits show how you got here and where you're heading. Each limit is a trend whose color follows how close it was to the safe line at that moment: green, amber near the line, orange past it. The dashed line is the safe line, which rises over the week or the 5 hours. From now on, dots continue at your recent pace, the last 24 hours for the week and the last hour for the 5 hours, and end either where the limit would run out, with the time, or at the reset, with about how much you'd have used. The trend passes through every official reading; between two readings it follows what this Mac spent, and tooltips mark those values with "~". If Claude resets the weekly limit mid-week, the chart starts from there. Click another limit to enlarge it.
+
+### Changed
+
+- The menu bar icon is easier to read. It stays black or white like the rest of the menu bar while there is room to spare, on any wallpaper, and takes on color only when a limit needs attention, with darker shades on a light menu bar.
+- Colors follow the safe line instead of the percentage alone: green with room to spare, amber close to the line or past 80%, orange past the line or 90%, and red from 95%. 26% on day 5 of the week is fine; 26% on day 1 is not.
+- The exit shield appears only when the exit is not safe, with an exclamation mark. Nothing shows while the exit is safe or being checked again.
+- Output speed is simpler. The last hour is a waveform: a bar for each minute, longer with more requests running in parallel and brighter when output is faster.
+- Spend is simpler. Under the amount are today, tokens, and the cache hit rate. The token mix, savings, and exact period are in their tooltips, and the per-model list appears only when more than one model matters.
+- Tooltips are redesigned. An arrow points at what they describe, the key number leads, values line up in columns, tokens get a bar split by cost, and in charts the tooltip follows the pointer.
+
 ## [1.8.0] - 2026-12-22
 
 ### Added

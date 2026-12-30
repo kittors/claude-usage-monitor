@@ -8,6 +8,8 @@ public struct UsageSettings: Sendable, Equatable {
     public var billingAnchorHour: Int
     public var billingAnchorMinute: Int
     public var billingAnchorSecond: Int
+    /// 用户在扣费日当天选了这一天：今天刚订阅，这一期从当天 0:00 算起，不等到重置时刻
+    public var billingStartedOn: Date?
     /// 每周限额的某次重置时间。本周窗口按它每 7 天对齐；还没同步过时为 nil。
     public var weeklyReset: Date?
     /// 进行中的 5 小时窗口的重置时间，窗口是它之前的 5 小时。没有进行中的窗口时为 nil。
@@ -23,13 +25,14 @@ public struct UsageSettings: Sendable, Equatable {
     public var calendar: Calendar
 
     public init(billingAnchorDay: Int = 1, billingAnchorHour: Int = 0, billingAnchorMinute: Int = 0,
-                billingAnchorSecond: Int = 0, weeklyReset: Date? = nil, fiveHourReset: Date? = nil,
+                billingAnchorSecond: Int = 0, billingStartedOn: Date? = nil, weeklyReset: Date? = nil, fiveHourReset: Date? = nil,
                 weeklyReading: WeeklyReading? = nil, earlierAllowance: AllowanceBasis? = nil,
                 midweekReset: MidweekReset? = nil, otherAccounts: [DateInterval] = [], calendar: Calendar = .current) {
         self.billingAnchorDay = billingAnchorDay
         self.billingAnchorHour = billingAnchorHour
         self.billingAnchorMinute = billingAnchorMinute
         self.billingAnchorSecond = billingAnchorSecond
+        self.billingStartedOn = billingStartedOn
         self.weeklyReset = weeklyReset
         self.fiveHourReset = fiveHourReset
         self.weeklyReading = weeklyReading
@@ -353,7 +356,7 @@ public enum UsageCalculator {
         let month = billingInterval(
             now: now, anchorDay: settings.billingAnchorDay,
             hour: settings.billingAnchorHour, minute: settings.billingAnchorMinute,
-            second: settings.billingAnchorSecond, calendar: cal
+            second: settings.billingAnchorSecond, startedOn: settings.billingStartedOn, calendar: cal
         )
         let today = dayInterval(now: now, calendar: cal)
         let week = settings.weeklyReset.map { reset in
@@ -389,9 +392,19 @@ public enum UsageCalculator {
 
     /// 周期从扣费日的重置时刻开始，到下一次重置时刻为止（不含）。
     /// 只传日期时按当地 0:00 切分。
+    ///
+    /// `startedOn` 是刚订阅的那天（正好是扣费日）：那一期从当天 0:00 开始，结束不变。
+    /// 不然当天在重置时刻之前还算上一期的最后一天，刚订阅就显示今天到期。之后各期照常。
     public static func billingInterval(
-        now: Date, anchorDay: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, calendar cal: Calendar
+        now: Date, anchorDay: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, startedOn: Date? = nil, calendar cal: Calendar
     ) -> DateInterval {
+        if let startedOn, isBillingDay(anchorDay, on: startedOn, calendar: cal) {
+            let first = cal.startOfDay(for: startedOn)
+            if now >= first, let next = cal.date(byAdding: .day, value: 1, to: first) {
+                let end = billingInterval(now: next, anchorDay: anchorDay, hour: hour, minute: minute, second: second, calendar: cal).end
+                if now < end { return DateInterval(start: first, end: end) }
+            }
+        }
         let hour = min(max(0, hour), 23)
         let minute = min(max(0, minute), 59)
         let second = min(max(0, second), 59)
@@ -414,6 +427,12 @@ public enum UsageCalculator {
         let (sy, sm) = now >= thisAnchor ? (y, m) : shift(y, m, by: -1)
         let (ey, em) = shift(sy, sm, by: 1)
         return DateInterval(start: anchor(year: sy, month: sm), end: anchor(year: ey, month: em))
+    }
+
+    /// 这一天是不是扣费日。这个月没有那一天时，按当月最后一天算
+    public static func isBillingDay(_ anchorDay: Int, on date: Date, calendar cal: Calendar) -> Bool {
+        let days = cal.range(of: .day, in: .month, for: date)?.count ?? 28
+        return cal.component(.day, from: date) == min(max(1, anchorDay), days)
     }
 
     /// 当地今天 0:00 到明天 0:00。

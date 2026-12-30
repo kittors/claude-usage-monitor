@@ -121,6 +121,66 @@ private let noReminder: Int? = nil
     #expect(feb.daysLeft == 18)
 }
 
+// MARK: - 今天刚订阅
+
+/// 12 月 31 日下午订阅，每周重置在 22:00
+private func fresh(_ now: Date, startedOn: Date? = at(2026, 12, 31, 15, 20), day: Int = 31) -> SubscriptionTerm {
+    SubscriptionTerm(now: now, anchorDay: day, hour: 22, startedOn: startedOn, calendar: shanghai)
+}
+
+@Test func subscribingTodayStartsAFullPeriod() {
+    let start = at(2026, 12, 31), end = at(2027, 1, 31, 22)
+    let none = Set<Int>()
+    // 选完马上看、当天重置时刻前后、第二天：都是同一期，不会先说今天到期、到 22:00 又变
+    for now in [at(2026, 12, 31, 15, 20), at(2026, 12, 31, 21, 59), at(2026, 12, 31, 22, 1), at(2027, 1, 1, 9)] {
+        let t = fresh(now)
+        #expect(t.start == start)
+        #expect(t.end == end)
+        #expect(t.dueReminder(sent: none) == noReminder)
+    }
+    #expect(fresh(at(2026, 12, 31, 15, 20)).daysLeft == 31)
+    // 没说今天刚订阅：扣费日当天、重置时刻之前仍然是上一期的最后一天
+    let ending = fresh(at(2026, 12, 31, 15, 20), startedOn: nil)
+    #expect(ending.daysLeft == 0)
+}
+
+@Test func laterPeriodsIgnoreTheStartDay() {
+    // 下一次扣费日当天照常提示到期，过了重置时刻进入新的一期
+    let lastDay = fresh(at(2027, 1, 31, 12))
+    #expect(lastDay.daysLeft == 0)
+    let next = fresh(at(2027, 1, 31, 22))
+    let start = at(2027, 1, 31, 22), end = at(2027, 2, 28, 22)
+    #expect(next.start == start)
+    #expect(next.end == end)
+    // 记下的那天不是扣费日（之后改过扣费日、换了时区）：不用它
+    let moved = fresh(at(2026, 12, 31, 15, 20), day: 5)
+    let plain = fresh(at(2026, 12, 31, 15, 20), startedOn: nil, day: 5)
+    #expect(moved == plain)
+}
+
+@Test func billingDayFallsOnTheLastDayOfShortMonths() {
+    let feb = at(2027, 2, 28, 10)
+    #expect(UsageCalculator.isBillingDay(31, on: feb, calendar: shanghai))
+    #expect(UsageCalculator.isBillingDay(28, on: feb, calendar: shanghai))
+    #expect(!UsageCalculator.isBillingDay(27, on: feb, calendar: shanghai))
+    #expect(!UsageCalculator.isBillingDay(31, on: at(2026, 12, 30), calendar: shanghai))
+    // 二月最后一天订阅、选了 31 日：从今天到 3 月 31 日
+    let t = fresh(feb, startedOn: feb)
+    let end = at(2027, 3, 31, 22)
+    #expect(t.end == end)
+    #expect(t.daysLeft == 31)
+}
+
+@Test func spendFollowsTheSamePeriod() {
+    let now = at(2026, 12, 31, 15, 20)
+    let settings = UsageSettings(billingAnchorDay: 31, billingAnchorHour: 22, billingStartedOn: now, calendar: shanghai)
+    let snapshot = UsageCalculator.snapshot(of: IndexSnapshot(records: [], models: []), settings: settings, now: now)
+    #expect(snapshot.billing.start == fresh(now).start)
+    #expect(snapshot.billing.end == fresh(now).end)
+    #expect(snapshot.billing.dayIndex == 1)
+    #expect(snapshot.billing.dayCount == 31)
+}
+
 // MARK: - 到期提醒
 
 @Test func remindersFireThreeDaysAndOneDayBefore() {

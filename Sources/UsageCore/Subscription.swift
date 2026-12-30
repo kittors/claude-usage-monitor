@@ -45,7 +45,7 @@ public enum SubscriptionHealth: Equatable, Sendable {
     }
 }
 
-/// 本期订阅：按设置里的每月扣费日算，和「本月周期」是同一个时刻（扣费日的每周重置时刻）
+/// 本期订阅：按设置里的每月扣费日算，和「本月周期」是同一段时间
 public struct SubscriptionTerm: Equatable, Sendable {
     public var start: Date
     public var end: Date
@@ -55,9 +55,9 @@ public struct SubscriptionTerm: Equatable, Sendable {
     /// 到期前提醒的天数
     public static let reminderDays = [3, 1]
 
-    public init(now: Date, anchorDay: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, calendar: Calendar) {
+    public init(now: Date, anchorDay: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, startedOn: Date? = nil, calendar: Calendar) {
         let period = UsageCalculator.billingInterval(
-            now: now, anchorDay: anchorDay, hour: hour, minute: minute, second: second, calendar: calendar
+            now: now, anchorDay: anchorDay, hour: hour, minute: minute, second: second, startedOn: startedOn, calendar: calendar
         )
         start = period.start
         end = period.end

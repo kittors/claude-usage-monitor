@@ -316,7 +316,7 @@ final class UsageStore {
             let s = billingSettings()
             term = SubscriptionTerm(
                 now: now, anchorDay: s.billingAnchorDay, hour: s.billingAnchorHour,
-                minute: s.billingAnchorMinute, second: s.billingAnchorSecond, calendar: .current
+                minute: s.billingAnchorMinute, second: s.billingAnchorSecond, startedOn: s.billingStartedOn, calendar: .current
             )
         }
         if term != subscriptionTerm { subscriptionTerm = term }

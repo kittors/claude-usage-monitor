@@ -135,10 +135,12 @@ private struct UsagePage: View {
         let official = store.official
         let billing = store.billingSettings()
         let clock = store.learnedResetClock
+        let now = Date()
+        let today = Calendar.current.component(.day, from: now)
         let interval = UsageCalculator.billingInterval(
-            now: Date(), anchorDay: billing.billingAnchorDay,
+            now: now, anchorDay: billing.billingAnchorDay,
             hour: billing.billingAnchorHour, minute: billing.billingAnchorMinute,
-            second: billing.billingAnchorSecond, calendar: .current
+            second: billing.billingAnchorSecond, startedOn: billing.billingStartedOn, calendar: .current
         )
         VStack(alignment: .leading, spacing: 0) {
             SettingsHeader(title: L10n.t("官方用量", "Official usage"))
@@ -201,14 +203,12 @@ private struct UsagePage: View {
 
             SettingsHeader(title: L10n.t("计费周期", "Billing period"))
             SettingsRow(title: L10n.t("每月扣费日", "Billing day"), detail: billingDayDetail(interval)) {
-                DropdownButton(options: (1...31).map { ($0, L10n.t("每月 \($0) 日", "Day \($0)")) }, selection: $prefs.billingAnchorDay)
+                DropdownButton(options: (1...31).map { ($0, Self.billingDay($0, today: today)) }, selection: $prefs.billingAnchorDay)
             }
             Hairline()
             SettingsRow(
                 title: L10n.t("重置时刻", "Reset time"),
-                detail: clock == nil
-                    ? L10n.t("与每周限额相同，同步后自动对齐", "Same clock as the weekly limit, filled in after sync")
-                    : L10n.t("与每周限额相同，这一刻之前的用量仍计入上一周期", "Same clock as the weekly limit. Usage before this instant stays in the previous period")
+                detail: resetTimeDetail(known: clock != nil, startsAtMidnight: billing.billingStartedOn.map { interval.contains($0) } ?? false)
             ) {
                 Text(clock.map { String(format: "%02d:%02d:%02d", $0.hour, $0.minute, billing.billingAnchorSecond) } ?? "—")
                     .font(.system(size: 12.5))
@@ -241,14 +241,30 @@ private struct UsagePage: View {
         }
     }
 
-    /// 当前周期，以及扣费日还管着订阅还剩几天和到期提醒
+    private func resetTimeDetail(known: Bool, startsAtMidnight: Bool) -> String {
+        guard known else { return L10n.t("与每周限额相同，同步后自动对齐", "Same clock as the weekly limit, filled in after sync") }
+        return startsAtMidnight
+            ? L10n.t("与每周限额相同。这一期从订阅当天 0 点算起，下一期起按这一刻换期", "Same clock as the weekly limit. This period starts at midnight on the day you subscribed; later ones change over at this time")
+            : L10n.t("与每周限额相同，这一刻之前的用量仍计入上一周期", "Same clock as the weekly limit. Usage before this instant stays in the previous period")
+    }
+
+    /// 今天那一项标出来：刚订阅的人直接选它
+    private static func billingDay(_ day: Int, today: Int) -> String {
+        day == today ? L10n.t("每月 \(day) 日（今天）", "Day \(day) (today)") : L10n.t("每月 \(day) 日", "Day \(day)")
+    }
+
+    /// 当前周期还剩几天，以及怎么选
     private func billingDayDetail(_ interval: DateInterval) -> String {
-        let period = L10n.t("当前周期 ", "Current period ")
-            + UsageCalculator.periodRange(start: interval.start, end: interval.end, calendar: .current, locale: Localization.shared.locale)
+        let range = UsageCalculator.periodRange(start: interval.start, end: interval.end, calendar: .current, locale: Localization.shared.locale)
+        // 还剩几天单独一行：选完马上看得到结果，也不会被折到下一行
+        var lines = [L10n.t("当前周期 \(range)", "Current period \(range)")]
+        if prefs.billingDayChosen, let term = store.subscriptionTerm {
+            lines = [L10n.t("当前周期\(term.leftText)", "Current period: \(term.leftText)"), range]
+        }
         let subscription = prefs.billingDayChosen
-            ? L10n.t("面板上订阅还剩几天、到期提醒都按这一天算。每个账号分开记", "The panel's days left and the reminders before the end follow this day. Each account keeps its own.")
+            ? L10n.t("今天刚订阅或续订，就选今天，从今天算起。每个账号分开记", "Just subscribed or renewed? Pick today and the period starts today. Each account keeps its own.")
             : L10n.t("选好后，面板显示订阅还剩几天，并在到期前提醒。每个账号分开记", "Pick it to see the days left in the panel and get reminders before the end. Each account keeps its own.")
-        return period + "\n" + subscription
+        return (lines + [subscription]).joined(separator: "\n")
     }
 
     private var proxyDetail: String {

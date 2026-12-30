@@ -233,6 +233,7 @@ struct AccountMemory: Codable, Equatable {
     var billingAnchorHour: Int?
     var billingAnchorMinute: Int?
     var billingAnchorSecond: Int?
+    var billingStartedOn: Date?
     var weeklyResetAt: Date?
     var allowanceBasis: AllowanceBasis?
     var midweekReset: MidweekReset?
@@ -268,8 +269,13 @@ final class Preferences {
             guard !switchingAccount else { return }
             save(billingAnchorDay, "billingAnchorDay")
             if !billingDayChosen { billingDayChosen = true }
+            // 选的就是今天：今天刚订阅（或刚续订），从今天算起。续订的日子没变时，重新选一次也算
+            let now = Date()
+            billingStartedOn = UsageCalculator.isBillingDay(billingAnchorDay, on: now, calendar: .current) ? now : nil
         }
     }
+    /// 在扣费日当天选了这一天的时间。选的不是当天时为 nil
+    private(set) var billingStartedOn: Date? { didSet { save(billingStartedOn?.timeIntervalSince1970, "billingStartedOn") } }
     /// 用户选过每月扣费日。默认的 1 日不一定是真的扣费日，没选过就不显示订阅还剩几天、也不提醒
     private(set) var billingDayChosen: Bool
     /// 上次从每周限额记下的重置时刻。还没同步过时为 nil，周期暂时按 0:00。
@@ -395,6 +401,7 @@ final class Preferences {
         plan = Plan(rawValue: d.string(forKey: "plan") ?? "")
         billingDayChosen = d.object(forKey: "billingAnchorDay") != nil
         billingAnchorDay = d.object(forKey: "billingAnchorDay") as? Int ?? 1
+        billingStartedOn = (d.object(forKey: "billingStartedOn") as? Double).map { Date(timeIntervalSince1970: $0) }
         billingAnchorHour = d.object(forKey: "billingAnchorHour") as? Int
         billingAnchorMinute = d.object(forKey: "billingAnchorMinute") as? Int
         billingAnchorSecond = d.object(forKey: "billingAnchorSecond") as? Int
@@ -471,6 +478,7 @@ final class Preferences {
         others[previous] = AccountMemory(
             plan: plan?.rawValue, billingAnchorDay: billingDayChosen ? billingAnchorDay : nil,
             billingAnchorHour: billingAnchorHour, billingAnchorMinute: billingAnchorMinute, billingAnchorSecond: billingAnchorSecond,
+            billingStartedOn: billingStartedOn,
             weeklyResetAt: weeklyResetAt, allowanceBasis: allowanceBasis, midweekReset: midweekReset,
             limitHistory: limitHistory, savedAt: now
         )
@@ -485,6 +493,7 @@ final class Preferences {
         switchingAccount = false
         billingDayChosen = next?.billingAnchorDay != nil
         save(next?.billingAnchorDay, "billingAnchorDay")
+        billingStartedOn = next?.billingStartedOn
         billingAnchorHour = next?.billingAnchorHour
         billingAnchorMinute = next?.billingAnchorMinute
         billingAnchorSecond = next?.billingAnchorSecond
@@ -543,6 +552,7 @@ final class Preferences {
             billingAnchorHour: billingAnchorHour ?? 0,
             billingAnchorMinute: billingAnchorMinute ?? 0,
             billingAnchorSecond: billingAnchorSecond ?? 0,
+            billingStartedOn: billingStartedOn,
             weeklyReset: weeklyResetAt,
             otherAccounts: otherAccountSpans,
             calendar: .current

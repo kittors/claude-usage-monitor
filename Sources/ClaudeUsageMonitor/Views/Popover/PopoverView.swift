@@ -453,6 +453,17 @@ private struct Header: View {
     }
 }
 
+extension SubscriptionTerm {
+    /// 面板顶部和设置里的「还剩几天」
+    @MainActor var leftText: String {
+        switch daysLeft {
+        case 0: L10n.t("今天到期", "Ends today")
+        case 1: L10n.t("明天到期", "Ends tomorrow")
+        default: L10n.t("还剩 \(daysLeft) 天", "\(daysLeft) days left")
+        }
+    }
+}
+
 /// 套餐名，后面跟着订阅还剩几天（按设置里的每月扣费日），或者官方显示的订阅问题。细节在悬停说明里
 private struct PlanBadge: View {
     let plan: Plan
@@ -481,15 +492,7 @@ private struct PlanBadge: View {
     static func label(term: SubscriptionTerm?, health: SubscriptionHealth?, display: SubscriptionDisplay) -> (text: String, color: Color)? {
         if let health, health != .active { return (problem(health), Palette.critical) }
         guard let term, display == .always || term.isEnding else { return nil }
-        return (daysLeft(term), term.isEnding ? Palette.warning : Palette.tertiary)
-    }
-
-    static func daysLeft(_ term: SubscriptionTerm) -> String {
-        switch term.daysLeft {
-        case 0: L10n.t("今天到期", "Ends today")
-        case 1: L10n.t("明天到期", "Ends tomorrow")
-        default: L10n.t("还剩 \(term.daysLeft) 天", "\(term.daysLeft) days left")
-        }
+        return (term.leftText, term.isEnding ? Palette.warning : Palette.tertiary)
     }
 
     static func problem(_ health: SubscriptionHealth) -> String {
@@ -547,8 +550,12 @@ private struct PlanBadge: View {
         case .inactive:
             return L10n.t("官方账号资料显示订阅已经结束，可以在 claude.ai 重新订阅。", "Your official account profile shows the subscription has ended. You can subscribe again on claude.ai.")
         case .active, .none:
-            guard store.subscriptionTerm != nil else {
+            guard let term = store.subscriptionTerm else {
                 return L10n.t("在「设置 › 用量」选好这个账号的每月扣费日后，这里显示本期还剩几天，并在到期前提醒。", "Choose this account's billing day in Settings > Usage to see the days left here and get reminders before it ends.")
+            }
+            if term.daysLeft == 0 {
+                return L10n.t("今天已经续订的话，在「设置 › 用量」把扣费日重新选成今天，就从今天算起。",
+                              "Already renewed today? Pick today again as the billing day in Settings > Usage and the period starts today.")
             }
             return L10n.t(
                 "按每月扣费日（\(prefs.billingAnchorDay) 日）计算，准确日期以 claude.ai 的账单页为准。订阅状态来自官方账号资料。",

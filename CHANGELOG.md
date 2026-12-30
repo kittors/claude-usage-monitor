@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-31
+
+### Fixed
+
+- Picking today as the billing day no longer says the subscription ends today. The new period started only at the weekly reset time, so if you subscribed earlier in the day, the app still counted the last day of the previous period and sent a reminder. Picking today now starts the period today, for both the days left and this month's spend. The list marks today, and Settings shows the days left right below. If you renew on the same day of the month, pick today again.
+- While Claude Code is busy, the app uses less than half the CPU it did. Every few seconds it walked the whole session folder to find what changed; now it reads only the files macOS reports as changed, and walks the folder about once a minute as a safety net, or when a session is new or gone. The panel also kept playing its number animations while closed, and no longer does.
+
 ## [1.9.0] - 2026-12-31
 
 ### Added

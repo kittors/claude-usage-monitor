@@ -61,6 +61,12 @@ struct PopoverView: View {
         .animation(.disclosure, value: ClaudeProcesses.shared.tasks.map(\.pid))
         .animation(.disclosure, value: NetworkPlace.shared.ipv6IsDirect)
         .animation(.disclosure, value: NetworkPlaceRow.hasIssue(NetworkPlace.shared))
+        // 面板收起时数据照常更新，但不播动画：看不见的数字滚动也要逐帧重画，活跃时每两三秒就播半秒
+        .transaction { transaction in
+            guard !visible else { return }
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+        }
         .opacity(visible ? 1 : 0)
         .animation(.easeOut(duration: 0.12), value: visible)
         .padding(Metrics.shadowInset)

@@ -44,10 +44,11 @@ final class UsageEngine: @unchecked Sendable {
         }
     }
 
-    func scan(roots: [URL], progress: ((Int, Int) -> Void)?, completion: @escaping (ScanStats, SpeedLog) -> Void) {
+    /// `changed` 是变过的文件，为 nil 时走一遍整个目录
+    func scan(roots: [URL], changed: Set<String>?, progress: ((Int, Int) -> Void)?, completion: @escaping (ScanStats, SpeedLog) -> Void) {
         queue.async {
             guard let index = self.index else { return }
-            let stats = index.scan(roots: roots, progress: progress)
+            let stats = index.scan(roots: roots, changed: changed, progress: progress)
             if stats.changed { self.dirty = true }
             if stats.filesParsed > 0 { self.persistSoon() }
             completion(stats, index.speedLog())
@@ -135,6 +136,12 @@ final class UsageStore {
     @ObservationIgnored private var resetTimer: Timer?
     @ObservationIgnored private var pendingScan: DispatchWorkItem?
     @ObservationIgnored private var lastScanAt = Date.distantPast
+    /// 上次走一遍整个目录的时间
+    @ObservationIgnored private var lastWalkAt = Date.distantPast
+    /// 上次扫描之后变过的文件
+    @ObservationIgnored private var changedFiles: Set<String> = []
+    /// 下一次扫描要走一遍整个目录
+    @ObservationIgnored private var needsWalk = true
     @ObservationIgnored private var rescanRequested = false
     @ObservationIgnored private var lastProgressPush = Date.distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -222,12 +229,17 @@ final class UsageStore {
         official.watchForLogin()
     }
 
-    private func scan(initial: Bool = false) {
+    /// `walk`：走一遍整个目录；否则只看监听到变过的那几个文件
+    private func scan(initial: Bool = false, walk: Bool = true) {
+        if walk { needsWalk = true }
         guard !isScanning else {
             rescanRequested = true
             return
         }
         isScanning = true
+        let changed = needsWalk ? nil : changedFiles
+        needsWalk = false
+        changedFiles = []
         let showProgress = phase != .ready
         var progress: ((Int, Int) -> Void)?
         if showProgress {
@@ -235,12 +247,13 @@ final class UsageStore {
                 DispatchQueue.main.async { self?.pushProgress(done: done, total: total) }
             }
         }
-        engine.scan(roots: prefs.dataRoots, progress: progress) { [weak self] stats, speed in
+        engine.scan(roots: prefs.dataRoots, changed: changed, progress: progress) { [weak self] stats, speed in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isScanning = false
                 self.lastScan = stats
                 self.lastScanAt = Date()
+                if stats.walked { self.lastWalkAt = Date() }
                 self.applySpeed(speed)
                 if stats.changed || self.snapshot == nil {
                     self.recompute(pulse: !initial && stats.changed)
@@ -481,7 +494,7 @@ final class UsageStore {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingScan = nil
-            self.scan()
+            self.scan(walk: false)
         }
         pendingScan = item
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
@@ -510,13 +523,14 @@ final class UsageStore {
     private func startWatching() {
         watcher?.stop()
         let paths = prefs.dataRoots.map(\.path)
-        watcher = SessionWatcher(paths: paths) { [weak self] in
-            MainActor.assumeIsolated { self?.filesChanged() }
+        watcher = SessionWatcher(paths: paths) { [weak self] files in
+            MainActor.assumeIsolated { self?.filesChanged(files) }
         }
         watcher?.start()
     }
 
-    private func filesChanged() {
+    private func filesChanged(_ files: Set<String>?) {
+        if let files { changedFiles.formUnion(files) } else { needsWalk = true }
         // 活跃会话会持续写文件：最多每 2.5 秒扫描一次，且不会被持续的事件无限推迟
         let since = Date().timeIntervalSince(lastScanAt)
         scheduleScan(after: max(0.3, 2.5 - since))
@@ -527,8 +541,8 @@ final class UsageStore {
         let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                // 时间窗口会随时间滑动；同时作为 FSEvents 的兜底
-                if Date().timeIntervalSince(self.lastScanAt) > 55 { self.scan() } else { self.recompute() }
+                // 时间窗口会随时间滑动；同时作为 FSEvents 的兜底，隔一会儿走一遍整个目录
+                if Date().timeIntervalSince(self.lastWalkAt) > 55 { self.scan() } else { self.recompute() }
                 ExchangeRates.shared.refreshIfStale()
                 // Claude Code 查到了更新的官方数字就换上：配置文件没变时只看一下修改时间
                 self.official.checkClaudeCode()
@@ -577,6 +591,7 @@ final class UsageStore {
             MainActor.assumeIsolated {
                 // 睡眠期间可能已经过了重置时间，定时器也会晚到
                 self?.applyResets()
+                self?.needsWalk = true
                 self?.scheduleScan(after: 2)
                 self?.evaluateAutoSync(.resume)
             }

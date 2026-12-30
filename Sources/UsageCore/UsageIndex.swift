@@ -63,6 +63,8 @@ public struct ScanStats: Sendable {
     public var duration: TimeInterval = 0
     public var changed: Bool { recordsAdded > 0 || recordsUpdated > 0 || titlesChanged }
     public var titlesChanged = false
+    /// 走了一遍整个目录，不是只看了变过的那几个文件
+    public var walked = true
     /// 请求计时或正在等回复的请求有变化，输出速度要重画。不影响费用
     public var timingsChanged = false
 }
@@ -115,12 +117,18 @@ public final class UsageIndex: @unchecked Sendable {
     }
 
     /// 扫描所有数据源目录，只解析新增或变化的部分。
+    ///
+    /// 走一遍目录很贵（两千多个会话文件要 100 毫秒 CPU），而用着的时候每两三秒就要扫一次。
+    /// 知道是哪几个文件变了时传 `changed`，只看这几个；里面有没见过的或已经删掉的文件时，仍然走一遍整个目录。
     @discardableResult
-    public func scan(roots: [URL], progress: ((_ done: Int, _ total: Int) -> Void)? = nil) -> ScanStats {
+    public func scan(roots: [URL], changed: Set<String>? = nil, progress: ((_ done: Int, _ total: Int) -> Void)? = nil) -> ScanStats {
         let began = Date()
         var stats = ScanStats()
-        let files = Self.enumerate(roots: roots)
-        stats.filesTotal = files.count
+        // 启动后第一次总要走一遍：补计时要找出最近改过的所有文件
+        let known = timingsPrimed ? changed.flatMap { knownEntries($0, roots: roots) } : nil
+        stats.walked = known == nil
+        let files = known ?? Self.enumerate(roots: roots)
+        stats.filesTotal = known == nil ? files.count : cursors.count
 
         struct Job { let entry: FileEntry; let start: Int64 }
         var jobs: [Job] = []
@@ -144,11 +152,13 @@ public final class UsageIndex: @unchecked Sendable {
         }
 
         // 已删除的文件只移除游标，历史记录保留在索引里
-        let alive = Set(files.map(\.url.path))
-        for path in cursors.keys where !alive.contains(path) { cursors.removeValue(forKey: path) }
-        for path in pending.keys where !alive.contains(path) {
-            pending.removeValue(forKey: path)
-            stats.timingsChanged = true
+        if stats.walked {
+            let alive = Set(files.map(\.url.path))
+            for path in cursors.keys where !alive.contains(path) { cursors.removeValue(forKey: path) }
+            for path in pending.keys where !alive.contains(path) {
+                pending.removeValue(forKey: path)
+                stats.timingsChanged = true
+            }
         }
 
         guard !jobs.isEmpty else {
@@ -334,6 +344,34 @@ public final class UsageIndex: @unchecked Sendable {
         return idx
     }
 
+    /// 这几个文件现在的大小和修改时间。有一个没扫描过、或者已经不在了，就返回 nil。
+    /// 系统报的是真实路径；上一层目录（例如 `~/.claude`）是符号链接时，扫描记下的是链接那边的写法，要换过来才认得
+    private func knownEntries(_ paths: Set<String>, roots: [URL]) -> [FileEntry]? {
+        var links: [(real: String, path: String)] = []
+        for root in roots {
+            guard let resolved = realpath(root.path, nil) else { continue }
+            links.append((String(cString: resolved) + "/", root.path + "/"))
+            free(resolved)
+        }
+        var result: [FileEntry] = []
+        for path in paths {
+            var name = path
+            if cursors[name] == nil, let link = links.first(where: { path.hasPrefix($0.real) }) {
+                name = link.path + path.dropFirst(link.real.count)
+            }
+            guard cursors[name] != nil, let entry = Self.entry(URL(fileURLWithPath: name), path: name) else { return nil }
+            result.append(entry)
+        }
+        return result
+    }
+
+    private static func entry(_ url: URL, path: String) -> FileEntry? {
+        var st = stat()
+        guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
+        return FileEntry(url: url, size: Int64(st.st_size), mtime: mtime, inode: UInt64(st.st_ino))
+    }
+
     static func enumerate(roots: [URL]) -> [FileEntry] {
         var result: [FileEntry] = []
         var seen = Set<String>()
@@ -344,11 +382,8 @@ public final class UsageIndex: @unchecked Sendable {
             ) else { continue }
             for case let url as URL in enumerator where url.pathExtension == "jsonl" {
                 let path = url.path
-                var st = stat()
-                guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
-                guard seen.insert(path).inserted else { continue }
-                let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
-                result.append(FileEntry(url: url, size: Int64(st.st_size), mtime: mtime, inode: UInt64(st.st_ino)))
+                guard let entry = entry(url, path: path), seen.insert(path).inserted else { continue }
+                result.append(entry)
             }
         }
         return result
